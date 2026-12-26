@@ -144,6 +144,11 @@ def review_pr(repo_name: str, pr_number: int) -> dict:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--diff", metavar="FILE", help="Read a git diff from FILE or - for stdin")
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Exit 2 for skipped files or filter errors, otherwise 1 for any retained finding",
+    )
     args = parser.parse_args(argv)
     try:
         if args.diff is not None:
@@ -174,4 +179,8 @@ def main(argv=None) -> int:
         print(json.dumps({"error": str(exc)}))
         return 2
     print(json.dumps(output, indent=2))
+    if args.strict:
+        if output["analysis_summary"]["files_skipped"] or output["filtering_summary"]["model_errors"]:
+            return 2
+        return 1 if output["findings"] else 0
     return 1 if output["analysis_summary"]["high_severity"] else 0

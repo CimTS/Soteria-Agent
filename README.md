@@ -50,7 +50,19 @@ ignores proxy settings, refuses redirects and has no cloud fallback. The
 endpoint receives the diff, optional PR metadata and configured instructions.
 A tunnel forwards those requests to its destination. Trust both ends.
 
-### Interpret the result
+### Require a clean review in automation
+
+Run `python3 -m soteria --strict --diff change.patch` or use `--strict` alone
+in PR mode. The flag changes only the CLI exit status. Keep the JSON report
+even when the command exits nonzero.
+
+- **2** means an audit error, skipped file or failed second opinion. This
+  takes priority over findings, which remain in the report when available.
+- **1** means the review retained at least one finding of any severity.
+- **0** means no retained findings, skipped files or filter errors within
+  the supplied scope. Configured exclusions remain outside that scope.
+
+### Default exit codes
 
 | Exit | Meaning |
 | --- | --- |
