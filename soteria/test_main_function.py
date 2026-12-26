@@ -11,17 +11,21 @@ from soteria.test_integration import FINDING, KEEP, PATCH
 
 
 @pytest.fixture(autouse=True)
-def setup(monkeypatch):
+def setup(monkeypatch, tmp_path):
     for name in (
         "GITHUB_TOKEN",
         "GITHUB_REPOSITORY",
         "PR_NUMBER",
+        "SOTERIA_CONFIG",
         "SOTERIA_HEAD_SHA",
         "EXCLUDE_DIRECTORIES",
         "CUSTOM_SECURITY_SCAN_INSTRUCTIONS",
         "FALSE_POSITIVE_FILTERING_INSTRUCTIONS",
     ):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("SOTERIA_BASE_URL", "http://127.0.0.1:8080/v1")
+    monkeypatch.setenv("SOTERIA_MODEL", "test-model")
 
 
 @pytest.mark.parametrize(

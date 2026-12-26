@@ -24,9 +24,13 @@ FILE = {
 
 
 @pytest.fixture
-def client(monkeypatch):
+def client(monkeypatch, tmp_path):
     monkeypatch.setenv("GITHUB_TOKEN", "private")
     monkeypatch.delenv("SOTERIA_HEAD_SHA", raising=False)
+    monkeypatch.delenv("SOTERIA_CONFIG", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("SOTERIA_BASE_URL", "http://127.0.0.1:8080/v1")
+    monkeypatch.setenv("SOTERIA_MODEL", "test-model")
     return GitHubActionClient()
 
 

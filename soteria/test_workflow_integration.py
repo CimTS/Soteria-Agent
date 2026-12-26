@@ -9,8 +9,6 @@ from pathlib import Path
 import pytest
 import yaml
 
-from soteria.glimmer import DEFAULT_BASE_URL, DEFAULT_MODEL
-
 ROOT = Path(__file__).resolve().parents[1]
 ACTION = yaml.safe_load((ROOT / "action.yml").read_text())
 STEPS = ACTION["runs"]["steps"]
@@ -18,8 +16,10 @@ STEPS = ACTION["runs"]["steps"]
 
 def test_private_defaults_and_public_ci():
     inputs = ACTION["inputs"]
-    assert inputs["base-url"]["default"] == DEFAULT_BASE_URL
-    assert inputs["model"]["default"] == DEFAULT_MODEL
+    assert inputs["base-url"]["required"] is True
+    assert inputs["model"]["required"] is True
+    assert "default" not in inputs["base-url"]
+    assert "default" not in inputs["model"]
     assert inputs["comment-pr"]["default"] == inputs["upload-results"]["default"] == "false"
     assert STEPS[0]["if"] == "github.event_name == 'pull_request'"
     assert "inputs.upload-results" in STEPS[1]["if"]

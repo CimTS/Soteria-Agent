@@ -24,26 +24,40 @@ exit code before acting on the report.
 
 ### Connect to Glimmer
 
-The default endpoint is `http://127.0.0.1:11450/v1`. An existing local forward
-can provide that endpoint. For a model host running llama.cpp on port 11436,
-an example forward using an SSH config alias is
+Configure your loopback endpoint and model ID in `~/.config/soteria/config.json`
+(or set `SOTERIA_CONFIG` to another JSON file). Start from
+[`soteria.config.example.json`](soteria.config.example.json):
 
 ```bash
-ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:11450:127.0.0.1:11436 model-host
+mkdir -p "$HOME/.config/soteria"
+cp "$HOME/Soteria-Agent/soteria.config.example.json" "$HOME/.config/soteria/config.json"
 ```
 
-Use your own SSH alias. Skip the forward if the port is already served.
-Check the advertised model ID with `curl -fsS http://127.0.0.1:11450/v1/models`.
-On the model host itself, set `SOTERIA_BASE_URL=http://127.0.0.1:11436/v1`.
+Soteria never reads config files from the current working directory because
+reviewed repositories are untrusted. Environment variables override values from
+the config file. Both `base_url` and `model` are required via either the config
+file or environment variables; the host must remain loopback (`127.0.0.1`,
+`::1`, or `localhost`).
 
-| Environment variable | Action input | Default |
-| --- | --- | --- |
-| `SOTERIA_BASE_URL` | `base-url` | `http://127.0.0.1:11450/v1` |
-| `SOTERIA_MODEL` | `model` | `Muse-Glimmer-1.5-30B` |
-| `SOTERIA_TIMEOUT_MINUTES` | `timeout-minutes` | 20 per request (socket timeout) |
-| `EXCLUDE_DIRECTORIES` | `exclude-directories` | Empty. Accepts comma-separated directories or paths |
-| `CUSTOM_SECURITY_SCAN_INSTRUCTIONS` | `custom-security-scan-instructions` | Optional [additional scan policy](docs/custom-security-scan-instructions.md) |
-| `FALSE_POSITIVE_FILTERING_INSTRUCTIONS` | `false-positive-filtering-instructions` | Optional [filter policy](docs/custom-filtering-instructions.md) |
+If the model runs on another machine, forward its port locally with SSH:
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:LOCAL_PORT:127.0.0.1:MODEL_PORT model-host
+```
+
+Check the advertised model ID with `curl -fsS http://127.0.0.1:LOCAL_PORT/v1/models`.
+On the model host itself, point `base_url` (or `SOTERIA_BASE_URL`) at
+`http://127.0.0.1:MODEL_PORT/v1`.
+
+| Environment variable | Config key | Action input | Default |
+| --- | --- | --- | --- |
+| `SOTERIA_CONFIG` | — | — | `~/.config/soteria/config.json` (optional if env sets URL & model) |
+| `SOTERIA_BASE_URL` | `base_url` | `base-url` | Required (no baked-in default) |
+| `SOTERIA_MODEL` | `model` | `model` | Required (no baked-in default) |
+| `SOTERIA_TIMEOUT_MINUTES` | `timeout_minutes` | `timeout-minutes` | 20 per request (socket timeout) |
+| `EXCLUDE_DIRECTORIES` | — | `exclude-directories` | Empty. Accepts comma-separated directories or paths |
+| `CUSTOM_SECURITY_SCAN_INSTRUCTIONS` | — | `custom-security-scan-instructions` | Optional [additional scan policy](docs/custom-security-scan-instructions.md) |
+| `FALSE_POSITIVE_FILTERING_INSTRUCTIONS` | — | `false-positive-filtering-instructions` | Optional [filter policy](docs/custom-filtering-instructions.md) |
 
 Soteria sends non-streaming JSON chat requests directly to loopback. It
 ignores proxy settings, refuses redirects and has no cloud fallback. The
@@ -134,6 +148,8 @@ jobs:
       - uses: CimTS/Soteria-Agent@main
         id: review
         with:
+          base-url: http://127.0.0.1:PORT/v1
+          model: YOUR_MODEL_ID
           exclude-directories: vendor,dist
 ```
 
