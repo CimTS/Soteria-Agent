@@ -18,5 +18,5 @@ env/
 .venv/
 
 # Debug files
-claudecode/claudecode-prompt.txt
+.pytest_cache/
 eval_results/

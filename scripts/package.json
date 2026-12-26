@@ -1,9 +1,13 @@
 {
-  "name": "@anthropic-ai/sast-scripts",
+  "name": "soteria-agent-scripts",
+  "private": true,
   "version": "1.0.0",
-  "description": "Scripts for Anthropic SAST Action",
+  "description": "PR comments for Soteria Agent",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
-    "test": "bun test",
-    "test:watch": "bun test --watch"
+    "test": "node --test",
+    "test:watch": "node --test --watch"
   }
 }

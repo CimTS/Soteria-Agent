@@ -1,11 +1,11 @@
 """Unit tests for HardExclusionRules in findings_filter module."""
 
-from claudecode.findings_filter import HardExclusionRules
+from soteria.findings_filter import HardExclusionRules
 
 
 class TestHardExclusionRules:
     """Test the HardExclusionRules class for filtering false positives."""
-    
+
     def test_dos_pattern_exclusion(self):
         """Test exclusion of DOS-related findings."""
         dos_findings = [
@@ -26,12 +26,12 @@ class TestHardExclusionRules:
                 "description": "Infinite recursion detected"
             }
         ]
-        
+
         for finding in dos_findings:
             reason = HardExclusionRules.get_exclusion_reason(finding)
             assert reason is not None
             assert "DOS/resource exhaustion" in reason
-    
+
     def test_dos_pattern_not_excluded_with_exploit(self):
         """Test that stack overflow with exploit mention is not excluded."""
         finding = {
@@ -39,10 +39,10 @@ class TestHardExclusionRules:
             "description": "This stack overflow can be exploited to execute arbitrary code",
             "file": "exploit.c"  # Add C file so it's not excluded by memory safety rule
         }
-        
+
         reason = HardExclusionRules.get_exclusion_reason(finding)
         assert reason is None  # Should not be excluded
-    
+
     def test_generic_validation_pattern_exclusion(self):
         """Test that generic validation findings are NOT excluded anymore."""
         validation_findings = [
@@ -51,7 +51,7 @@ class TestHardExclusionRules:
                 "description": "Missing input validation"
             },
             {
-                "title": "Security Issue", 
+                "title": "Security Issue",
                 "description": "Input validation required"
             },
             {
@@ -63,12 +63,12 @@ class TestHardExclusionRules:
                 "description": "Add input validation"
             }
         ]
-        
+
         # Since we removed generic validation patterns, these should NOT be excluded
         for finding in validation_findings:
             reason = HardExclusionRules.get_exclusion_reason(finding)
             assert reason is None
-    
+
     def test_specific_validation_not_excluded(self):
         """Test that specific validation issues are not excluded."""
         specific_findings = [
@@ -89,11 +89,11 @@ class TestHardExclusionRules:
                 "description": "Eval() used without input validation"
             }
         ]
-        
+
         for finding in specific_findings:
             reason = HardExclusionRules.get_exclusion_reason(finding)
             assert reason is None  # Should not be excluded due to specific context
-    
+
     def test_secrets_pattern_exclusion(self):
         """Test that generic secrets warnings are NOT excluded anymore."""
         secrets_findings = [
@@ -114,12 +114,12 @@ class TestHardExclusionRules:
                 "description": "Password stored in clear text"
             }
         ]
-        
+
         # Since we removed secrets patterns, these should NOT be excluded
         for finding in secrets_findings:
             reason = HardExclusionRules.get_exclusion_reason(finding)
             assert reason is None
-    
+
     def test_actual_secrets_not_excluded(self):
         """Test that actual exposed secrets are not excluded."""
         actual_secrets = [
@@ -136,11 +136,11 @@ class TestHardExclusionRules:
                 "description": "Database password 'mypass' found in code"
             }
         ]
-        
+
         for finding in actual_secrets:
             reason = HardExclusionRules.get_exclusion_reason(finding)
             assert reason is None  # Should not be excluded
-    
+
     def test_rate_limiting_pattern_exclusion(self):
         """Test exclusion of rate limiting recommendations."""
         rate_limit_findings = [
@@ -161,12 +161,12 @@ class TestHardExclusionRules:
                 "description": "This API needs rate limits"
             }
         ]
-        
+
         for finding in rate_limit_findings:
             reason = HardExclusionRules.get_exclusion_reason(finding)
             assert reason is not None
             assert "rate limiting recommendation" in reason
-    
+
     def test_resource_pattern_exclusion(self):
         """Test exclusion of generic resource management findings."""
         resource_findings = [
@@ -187,12 +187,12 @@ class TestHardExclusionRules:
                 "description": "File cleanup required - close resource"
             }
         ]
-        
+
         for finding in resource_findings:
             reason = HardExclusionRules.get_exclusion_reason(finding)
             assert reason is not None
             assert "Resource management finding" in reason
-    
+
     def test_specific_resource_also_excluded(self):
         """Test that ALL resource issues are now excluded (including specific ones)."""
         specific_resources = [
@@ -209,13 +209,13 @@ class TestHardExclusionRules:
                 "description": "TCP sockets remain open after errors"
             }
         ]
-        
+
         # All resource issues should be excluded now
         for finding in specific_resources:
             reason = HardExclusionRules.get_exclusion_reason(finding)
             assert reason is not None
             assert "Resource management finding" in reason  # Should not be excluded
-    
+
     def test_open_redirect_pattern_exclusion(self):
         """Test exclusion of open redirect findings."""
         redirect_findings = [
@@ -236,12 +236,12 @@ class TestHardExclusionRules:
                 "description": "User-controlled redirect parameter"
             }
         ]
-        
+
         for finding in redirect_findings:
             reason = HardExclusionRules.get_exclusion_reason(finding)
             assert reason is not None
             assert "Open redirect" in reason
-    
+
     def test_mixed_case_handling(self):
         """Test that pattern matching handles mixed case correctly."""
         mixed_case_findings = [
@@ -258,19 +258,19 @@ class TestHardExclusionRules:
                 "description": "HARDCODED PASSWORD DETECTED"
             }
         ]
-        
+
         # First finding should be excluded (DOS)
         reason = HardExclusionRules.get_exclusion_reason(mixed_case_findings[0])
         assert reason is not None
-        
+
         # Second finding should NOT be excluded (we removed generic validation patterns)
         reason = HardExclusionRules.get_exclusion_reason(mixed_case_findings[1])
         assert reason is None
-        
+
         # Third finding should NOT be excluded (we removed secrets patterns)
         reason = HardExclusionRules.get_exclusion_reason(mixed_case_findings[2])
         assert reason is None
-    
+
     def test_empty_finding_handling(self):
         """Test handling of empty or malformed findings."""
         empty_findings = [
@@ -280,22 +280,22 @@ class TestHardExclusionRules:
             {"description": "Some description"},  # Missing title
             {"title": None, "description": None}
         ]
-        
+
         for finding in empty_findings:
             reason = HardExclusionRules.get_exclusion_reason(finding)
             assert reason is None  # Should not crash, just return None
-    
+
     def test_combined_patterns(self):
         """Test findings that match multiple patterns."""
         finding = {
             "title": "DOS and validation issue",
             "description": "Missing rate limit leads to resource exhaustion"
         }
-        
+
         reason = HardExclusionRules.get_exclusion_reason(finding)
         assert reason is not None
         # Should match at least one pattern (DOS or rate limiting)
-    
+
     def test_regex_special_characters(self):
         """Test that regex special characters in findings don't cause issues."""
         findings_with_special_chars = [
@@ -312,13 +312,13 @@ class TestHardExclusionRules:
                 "description": "All the special regex characters"
             }
         ]
-        
+
         for finding in findings_with_special_chars:
             # Should not raise regex errors
             reason = HardExclusionRules.get_exclusion_reason(finding)
             # These don't match any patterns, so should return None
             assert reason is None
-    
+
     def test_performance_with_long_text(self):
         """Test performance with very long descriptions."""
         long_text = "A" * 10000  # 10k characters
@@ -326,12 +326,12 @@ class TestHardExclusionRules:
             "title": "Long finding",
             "description": long_text + " denial of service " + long_text
         }
-        
+
         # Should handle long text efficiently
         reason = HardExclusionRules.get_exclusion_reason(finding)
         assert reason is not None  # Should find DOS pattern
         assert "DOS/resource exhaustion" in reason
-    
+
     def test_memory_safety_exclusion_non_cpp_files(self):
         """Test that memory safety issues are excluded in non-C/C++ files."""
         memory_safety_findings = [
@@ -361,12 +361,12 @@ class TestHardExclusionRules:
                 "file": "calc.rb"
             }
         ]
-        
+
         for finding in memory_safety_findings:
             reason = HardExclusionRules.get_exclusion_reason(finding)
             assert reason is not None
             assert "Memory safety finding in non-C/C++ code" in reason
-    
+
     def test_memory_safety_not_excluded_cpp_files(self):
         """Test that memory safety issues are NOT excluded in C/C++ files."""
         cpp_memory_findings = [
@@ -391,11 +391,11 @@ class TestHardExclusionRules:
                 "file": "input.h"
             }
         ]
-        
+
         for finding in cpp_memory_findings:
             reason = HardExclusionRules.get_exclusion_reason(finding)
             assert reason is None  # Should NOT be excluded
-    
+
     def test_memory_safety_exclusion_case_insensitive(self):
         """Test that file extension checking is case insensitive."""
         findings = [
@@ -410,12 +410,12 @@ class TestHardExclusionRules:
                 "file": "SERVER.JS"  # All uppercase
             }
         ]
-        
+
         for finding in findings:
             reason = HardExclusionRules.get_exclusion_reason(finding)
             assert reason is not None
             assert "Memory safety finding in non-C/C++ code" in reason
-    
+
     def test_memory_safety_no_file_extension(self):
         """Test handling of files without extensions."""
         findings = [
@@ -430,7 +430,7 @@ class TestHardExclusionRules:
                 "file": ""  # Empty file path
             }
         ]
-        
+
         for finding in findings:
             reason = HardExclusionRules.get_exclusion_reason(finding)
             # Should be excluded since they're not C/C++ files
