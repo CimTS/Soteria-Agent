@@ -1,247 +1,183 @@
 #!/usr/bin/env node
 
-/**
- * Script to comment on PRs with security findings from ClaudeCode
- */
+// Publish Soteria findings from the current directory using the runner's gh CLI.
+const fs = require('node:fs');
+const childProcess = require('node:child_process');
 
-const fs = require('fs');
-const { spawnSync } = require('child_process');
+class GitHubRequestFailed extends Error {}
 
-// Parse GitHub context from environment
-const context = {
-  repo: {
-    owner: process.env.GITHUB_REPOSITORY?.split('/')[0] || '',
-    repo: process.env.GITHUB_REPOSITORY?.split('/')[1] || ''
-  },
-  issue: {
-    number: parseInt(process.env.GITHUB_EVENT_PATH ? JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')).pull_request?.number : '') || 0
-  },
-  payload: {
-    pull_request: process.env.GITHUB_EVENT_PATH ? JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')).pull_request : {}
-  }
-};
+function ghApi(endpoint, data) {
+  const args = ['api', endpoint, '--method', data ? 'POST' : 'GET'];
+  if (data) args.push('--input', '-');
 
-// GitHub API helper using gh CLI
-function ghApi(endpoint, method = 'GET', data = null) {
-  // Build arguments array safely to prevent command injection
-  const args = ['api', endpoint, '--method', method];
-  
-  if (data) {
-    args.push('--input', '-');
-  }
-  
-  try {
-    const result = spawnSync('gh', args, {
-      encoding: 'utf8',
-      input: data ? JSON.stringify(data) : undefined,
-      stdio: ['pipe', 'pipe', 'pipe']
-    });
-    
-    if (result.error) {
-      throw new Error(`Failed to spawn gh process: ${result.error.message}`);
-    }
-    
-    if (result.status !== 0) {
-      console.error(`Error calling GitHub API: ${result.stderr}`);
-      throw new Error(`gh process exited with code ${result.status}: ${result.stderr}`);
-    }
-    
-    return JSON.parse(result.stdout);
-  } catch (error) {
-    console.error(`Error calling GitHub API: ${error.message}`);
-    throw error;
+  const result = childProcess.spawnSync('gh', args, {
+    encoding: 'utf8',
+    input: data ? JSON.stringify(data) : undefined,
+    maxBuffer: 32 * 1024 * 1024,
+    timeout: 30_000,
+    killSignal: 'SIGKILL',
+  });
+  // GitHub errors and JSON parse exceptions can echo untrusted PR content.
+  if (result.error || result.signal) throw new Error('GitHub CLI execution interrupted');
+  if (result.status !== 0) throw new GitHubRequestFailed('GitHub API request failed');
+  return JSON.parse(result.stdout);
+}
+
+function* pages(endpoint) {
+  for (let page = 1; ; page++) {
+    const items = ghApi(`${endpoint}?per_page=100&page=${page}`);
+    if (!Array.isArray(items)) throw new Error('Expected a page of items');
+    yield* items;
+    if (items.length < 100) return;
   }
 }
 
-// Helper function to add reactions to a comment
-function addReactionsToComment(commentId, isReviewComment = true) {
-  const reactions = ['+1', '-1']; // thumbs up and thumbs down
-  const endpoint = isReviewComment 
-    ? `/repos/${context.repo.owner}/${context.repo.repo}/pulls/comments/${commentId}/reactions`
-    : `/repos/${context.repo.owner}/${context.repo.repo}/issues/comments/${commentId}/reactions`;
-  
-  for (const reaction of reactions) {
+function addReactions(repo, commentId) {
+  for (const content of ['+1', '-1']) {
     try {
-      ghApi(endpoint, 'POST', { content: reaction });
-      console.log(`Added ${reaction} reaction to comment ${commentId}`);
-    } catch (error) {
-      console.error(`Failed to add ${reaction} reaction to comment ${commentId}:`, error.message);
+      ghApi(`${repo}/pulls/comments/${commentId}/reactions`, { content });
+    } catch {
+      console.error('Could not add a reaction to a Soteria comment');
     }
   }
 }
 
-// Helper function to add reactions to all comments in a review
-function addReactionsToReview(reviewId) {
+// Keep model text on one line per field. Disable Markdown links, images and mentions.
+function plainText(value) {
+  return String(value).replace(/\s+/g, ' ').trim()
+    .replace(/[\\`*_\[\]<>~]/g, '\\$&')
+    .replace(/:(?=\/\/)|www(?=\.)/gi, '$&\u200b')
+    .replaceAll('@', '@\u200b');
+}
+
+function commentBody(finding) {
+  const metadata = finding.extra?.metadata ?? finding.metadata;
+  const message = finding.description || finding.message || finding.extra?.message || 'Security vulnerability detected';
+  const severity = finding.severity || 'HIGH';
+  const category = finding.category || metadata?.vulnerability_type || 'security_issue';
+  const scenario = finding.exploit_scenario || metadata?.exploit_scenario;
+  const recommendation = finding.recommendation || metadata?.recommendation;
+  let body = `🤖 **Security Issue: ${plainText(message)}**\n\n`;
+  body += `**Severity:** ${plainText(severity)}\n`;
+  body += `**Category:** ${plainText(category)}\n`;
+  body += '**Tool:** Soteria Agent\n';
+  if (scenario) body += `\n**Exploit Scenario:** ${plainText(scenario)}\n`;
+  if (recommendation) body += `\n**Recommendation:** ${plainText(recommendation)}\n`;
+  return body.trimEnd();
+}
+
+function commentKey(comment) {
+  return JSON.stringify([comment.path, comment.side ?? 'RIGHT', comment.original_line ?? comment.line, comment.body.trimEnd()]);
+}
+
+function publish(env) {
+  if (env.SILENCE_SOTERIA_COMMENTS === 'true') return;
+  const findings = JSON.parse(fs.readFileSync('findings.json', 'utf8'));
+  if (!Array.isArray(findings)) throw new Error('Expected an array of findings');
+  if (!findings.length) return;
+
+  const { pull_request: pr } = JSON.parse(fs.readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
+  const sha = pr?.head?.sha;
+  const validRepo = /^[a-z0-9][a-z0-9_-]*\/(?!\.{1,2}$)[a-z0-9_.-]+$/i.test(env.GITHUB_REPOSITORY);
+  if (!validRepo || !Number.isSafeInteger(pr?.number) || pr.number < 1 || !sha) {
+    throw new Error('Missing pull request context');
+  }
+  const repo = `/repos/${env.GITHUB_REPOSITORY}`;
+  const pull = `${repo}/pulls/${pr.number}`;
+  const files = new Set();
+  for (const file of pages(`${pull}/files`)) files.add(file.filename);
+
+  const pending = new Map();
+  for (const finding of findings) {
+    const path = finding.file || finding.path;
+    const line = finding.line ?? finding.start?.line;
+    if (!files.has(path) || !Number.isSafeInteger(line) || line < 1) continue;
+    const side = finding.side === 'LEFT' ? 'LEFT' : 'RIGHT';
+    const comment = { path, line, side, body: commentBody(finding) };
+    pending.set(commentKey(comment), comment);
+  }
+  if (!pending.size) {
+    console.log('No findings to comment on the PR diff');
+    return;
+  }
+
+  // GitHub can re-map older comments to the current commit. Deduplicate only
+  // findings actually posted for this head, including partially completed retries.
+  let viewerId;
+  for (const comment of pages(`${pull}/comments`)) {
+    if ((comment.original_commit_id ?? comment.commit_id) !== sha || !comment.body) continue;
+    const key = commentKey(comment);
+    if (!pending.has(key)) continue;
+    // Installation tokens cannot use /user. The workflow's built-in token
+    // posts as github-actions[bot]. For personal tokens verify the account ID.
+    const user = comment.user;
+    if (user?.type === 'Bot' && user.login === 'github-actions[bot]') {
+      pending.delete(key);
+      continue;
+    }
+    if (!Number.isSafeInteger(user?.id) || user.id < 1) continue;
+    if (viewerId === undefined) {
+      try {
+        viewerId = ghApi('/user').id ?? null;
+      } catch {
+        viewerId = null;
+      }
+    }
+    if (viewerId === user.id) pending.delete(key);
+  }
+  if (!pending.size) {
+    console.log('Soteria already posted these findings for this commit');
+    return;
+  }
+
+  const comments = [...pending.values()];
+  let review;
   try {
-    // Get all comments from the review
-    const reviewComments = ghApi(`/repos/${context.repo.owner}/${context.repo.repo}/pulls/${context.issue.number}/reviews/${reviewId}/comments`);
-    
-    if (reviewComments && Array.isArray(reviewComments)) {
-      for (const comment of reviewComments) {
-        if (comment.id) {
-          addReactionsToComment(comment.id, true);
-        }
+    review = ghApi(`${pull}/reviews`, { commit_id: sha, event: 'COMMENT', comments });
+  } catch (error) {
+    // A timeout or unreadable response may be a successful write. Do not
+    // immediately repost the same comments when the outcome is unknown.
+    if (!(error instanceof GitHubRequestFailed)) throw error;
+    // An out-of-diff line can invalidate the entire review. Retry each comment
+    // separately so the valid ones still appear.
+    console.log('Could not create a review. Trying individual comments.');
+    let failed = 0;
+    for (const comment of comments) {
+      try {
+        const response = ghApi(`${pull}/comments`, { ...comment, commit_id: sha });
+        if (response.id) addReactions(repo, response.id);
+      } catch {
+        failed++;
       }
     }
-  } catch (error) {
-    console.error(`Failed to get review comments for review ${reviewId}:`, error.message);
+    if (failed) {
+      console.error(`Could not publish ${failed} inline comments`);
+      throw new Error('Incomplete review');
+    }
+    return;
+  }
+
+  console.log(`Created a Soteria review with ${comments.length} inline comments`);
+  if (review.id) {
+    try {
+      for (const comment of pages(`${pull}/reviews/${review.id}/comments`)) {
+        if (comment.id) addReactions(repo, comment.id);
+      }
+    } catch {
+      console.error('Could not retrieve review comments for reactions');
+    }
   }
 }
 
-async function run() {
+function run(env = process.env) {
   try {
-    // Read the findings
-    let newFindings = [];
-    try {
-      const findingsData = fs.readFileSync('findings.json', 'utf8');
-      newFindings = JSON.parse(findingsData);
-    } catch (e) {
-      console.log('Could not read findings file');
-      return;
-    }
-    
-    if (newFindings.length === 0) {
-      return;
-    }
-    
-    // Get the PR diff to map file lines to diff positions
-    const prFiles = ghApi(`/repos/${context.repo.owner}/${context.repo.repo}/pulls/${context.issue.number}/files?per_page=100`);
-    
-    // Create a map of file paths to their diff information
-    const fileMap = {};
-    prFiles.forEach(file => {
-      fileMap[file.filename] = file;
-    });
-    
-    // Prepare review comments
-    const reviewComments = [];
-    
-    // Check if ClaudeCode comments should be silenced
-    const silenceClaudeCodeComments = process.env.SILENCE_CLAUDECODE_COMMENTS === 'true';
-    
-    if (silenceClaudeCodeComments) {
-      console.log(`ClaudeCode comments silenced - excluding ${newFindings.length} findings from comments`);
-      return;
-    }
-    
-    
-    // Process findings synchronously (gh cli doesn't support async well)
-    for (const finding of newFindings) {
-      const file = finding.file || finding.path;
-      const line = finding.line || (finding.start && finding.start.line) || 1;
-      const message = finding.description || (finding.extra && finding.extra.message) || 'Security vulnerability detected';
-      const severity = finding.severity || 'HIGH';
-      const category = finding.category || 'security_issue';
-      
-      // Check if this file is part of the PR diff
-      if (!fileMap[file]) {
-        console.log(`File ${file} not in PR diff, skipping`);
-        continue;
-      }
-      
-      // Build the comment body
-      let commentBody = `🤖 **Security Issue: ${message}**\n\n`;
-      commentBody += `**Severity:** ${severity}\n`;
-      commentBody += `**Category:** ${category}\n`;
-      commentBody += `**Tool:** ClaudeCode AI Security Analysis\n`;
-      
-      // Add exploit scenario if available
-      if (finding.exploit_scenario || (finding.extra && finding.extra.metadata && finding.extra.metadata.exploit_scenario)) {
-        const exploitScenario = finding.exploit_scenario || finding.extra.metadata.exploit_scenario;
-        commentBody += `\n**Exploit Scenario:** ${exploitScenario}\n`;
-      }
-      
-      // Add recommendation if available
-      if (finding.recommendation || (finding.extra && finding.extra.metadata && finding.extra.metadata.recommendation)) {
-        const recommendation = finding.recommendation || finding.extra.metadata.recommendation;
-        commentBody += `\n**Recommendation:** ${recommendation}\n`;
-      }
-      
-      // Prepare the review comment
-      const reviewComment = {
-        path: file,
-        line: line,
-        side: 'RIGHT',
-        body: commentBody
-      };
-      
-      reviewComments.push(reviewComment);
-    }
-    
-    if (reviewComments.length === 0) {
-      console.log('No findings to comment on PR diff');
-      return;
-    }
-    
-    // Check for existing review comments to avoid duplicates
-    const comments = ghApi(`/repos/${context.repo.owner}/${context.repo.repo}/pulls/${context.issue.number}/comments`);
-    
-    // Check if we've already commented on these findings
-    const existingSecurityComments = comments.filter(comment => 
-      comment.user.type === 'Bot' && 
-      comment.body && comment.body.includes('🤖 **Security Issue:')
-    );
-    
-    if (existingSecurityComments.length > 0) {
-      console.log(`Found ${existingSecurityComments.length} existing security comments, skipping to avoid duplicates`);
-      return;
-    }
-        
-    try {
-      // Create a review with all the comments
-      const reviewData = {
-        commit_id: context.payload.pull_request.head.sha,
-        event: 'COMMENT',
-        comments: reviewComments
-      };
-      
-      const reviewResponse = ghApi(`/repos/${context.repo.owner}/${context.repo.repo}/pulls/${context.issue.number}/reviews`, 'POST', reviewData);
-      
-      console.log(`Created review with ${reviewComments.length} inline comments`);
-      
-      // Add reactions to the comments
-      if (reviewResponse && reviewResponse.id) {
-        addReactionsToReview(reviewResponse.id);
-      }
-    } catch (error) {
-      console.error('Error creating review:', error);
-      
-      // Fallback: try to create individual comments if review fails
-      // This might happen if line numbers are outside the diff context
-      console.log('Attempting fallback with adjusted line numbers...');
-      
-      for (const comment of reviewComments) {
-        try {
-          // Try to create comment with the original line
-          const commentData = {
-            path: comment.path,
-            line: comment.line,
-            side: comment.side,
-            body: comment.body,
-            commit_id: context.payload.pull_request.head.sha
-          };
-          
-          const commentResponse = ghApi(`/repos/${context.repo.owner}/${context.repo.repo}/pulls/${context.issue.number}/comments`, 'POST', commentData);
-          
-          // Add reactions to the individual comment
-          if (commentResponse && commentResponse.id) {
-            addReactionsToComment(commentResponse.id, true);
-          }
-        } catch (lineError) {
-          console.log(`Could not comment on ${comment.path}:${comment.line} - line might not be in diff context`);
-          // If the specific line fails, try to get the file's patch and find a suitable line
-          const fileInfo = fileMap[comment.path];
-          if (fileInfo && fileInfo.patch) {
-            // This is a simplified approach - in production you'd want more sophisticated line mapping
-            console.log(`File ${comment.path} has additions but line ${comment.line} is not in the diff`);
-          }
-        }
-      }
-    }
-  } catch (error) {
-    console.error('Failed to comment on PR:', error);
-    process.exit(1);
+    publish(env);
+    return 0;
+  } catch {
+    console.error('Soteria could not publish the PR findings. Check the input files and GitHub permissions.');
+    return 1;
   }
 }
 
-run();
+if (require.main === module) process.exitCode = run();
+module.exports = { run };

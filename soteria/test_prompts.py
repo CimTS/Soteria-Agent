@@ -1,11 +1,11 @@
 """Unit tests for the prompts module."""
 
-from claudecode.prompts import get_security_audit_prompt
+from soteria.prompts import get_security_audit_prompt
 
 
 class TestPrompts:
     """Test prompt generation functions."""
-    
+
     def test_get_security_audit_prompt_basic(self):
         """Test basic security audit prompt generation."""
         pr_data = {
@@ -30,7 +30,7 @@ class TestPrompts:
                 }
             ]
         }
-        
+
         pr_diff = """
 diff --git a/app.py b/app.py
 @@ -1,5 +1,10 @@
@@ -40,9 +40,9 @@ diff --git a/app.py b/app.py
 +    result = eval(user_input)  # Potential security issue
 +    return result
 """
-        
+
         prompt = get_security_audit_prompt(pr_data, pr_diff)
-        
+
         # Check that prompt contains expected elements
         assert isinstance(prompt, str)
         assert len(prompt) > 0
@@ -51,7 +51,7 @@ diff --git a/app.py b/app.py
         assert "testuser" in prompt  # Author
         assert "app.py" in prompt  # File name
         assert "eval(user_input)" in prompt  # The actual diff content
-    
+
     def test_get_security_audit_prompt_empty_body(self):
         """Test prompt generation with empty PR body."""
         pr_data = {
@@ -69,16 +69,16 @@ diff --git a/app.py b/app.py
             },
             "files": []
         }
-        
+
         pr_diff = "diff --git a/test.js b/test.js"
-        
+
         prompt = get_security_audit_prompt(pr_data, pr_diff)
-        
+
         assert isinstance(prompt, str)
         assert "456" in prompt
         assert "Quick fix" in prompt
         assert "author" in prompt
-    
+
     def test_get_security_audit_prompt_multiple_files(self):
         """Test prompt generation with multiple files."""
         pr_data = {
@@ -115,7 +115,7 @@ diff --git a/app.py b/app.py
                 }
             ]
         }
-        
+
         pr_diff = """
 diff --git a/auth.py b/auth.py
 @@ -1,10 +1,20 @@
@@ -126,19 +126,19 @@ diff --git a/config.yaml b/config.yaml
 +database:
 +  password: "hardcoded_password"
 """
-        
+
         prompt = get_security_audit_prompt(pr_data, pr_diff)
-        
+
         # Check all files are mentioned
         assert "auth.py" in prompt
         assert "config.yaml" in prompt
         assert "old_auth.py" in prompt
-        
+
         # Check file statuses
         assert "modified" in prompt.lower()
         assert "added" in prompt.lower()
         assert "deleted" in prompt.lower()
-    
+
     def test_get_security_audit_prompt_special_characters(self):
         """Test prompt generation with special characters."""
         pr_data = {
@@ -163,7 +163,7 @@ diff --git a/config.yaml b/config.yaml
                 }
             ]
         }
-        
+
         pr_diff = """
 diff --git a/src/db/queries.py b/src/db/queries.py
 @@ -10,3 +10,5 @@
@@ -171,14 +171,14 @@ diff --git a/src/db/queries.py b/src/db/queries.py
 +    query = "SELECT * FROM users WHERE id = ?"
 +    cursor.execute(query, (user_id,))
 """
-        
+
         prompt = get_security_audit_prompt(pr_data, pr_diff)
-        
+
         # Check special characters are preserved
         assert "user's" in prompt
         assert "user-with-dash" in prompt
         assert "src/db/queries.py" in prompt
-    
+
     def test_get_security_audit_prompt_no_files(self):
         """Test prompt generation with no files (edge case)."""
         pr_data = {
@@ -196,15 +196,15 @@ diff --git a/src/db/queries.py b/src/db/queries.py
             },
             "files": []  # No files
         }
-        
+
         pr_diff = ""  # Empty diff
-        
+
         prompt = get_security_audit_prompt(pr_data, pr_diff)
-        
+
         assert isinstance(prompt, str)
         assert "111" in prompt
         assert "Documentation update" in prompt
-    
+
     def test_get_security_audit_prompt_structure(self):
         """Test that prompt has expected structure."""
         pr_data = {
@@ -229,20 +229,20 @@ diff --git a/src/db/queries.py b/src/db/queries.py
                 }
             ]
         }
-        
+
         pr_diff = "diff --git a/test.py b/test.py\n+print('test')"
-        
+
         prompt = get_security_audit_prompt(pr_data, pr_diff)
-        
+
         # Should contain sections for metadata and diff
         assert "PR #" in prompt or "Pull Request" in prompt
         assert "Title:" in prompt or pr_data["title"] in prompt
-        assert "Author:" in prompt or pr_data["user"]["login"] in prompt
+        assert "Author: testuser\n" in prompt
         assert "Files:" in prompt or "test.py" in prompt
-        
+
         # Should contain the actual diff
         assert pr_diff in prompt or "print('test')" in prompt
-    
+
     def test_get_security_audit_prompt_long_diff(self):
         """Test prompt generation with very long diff."""
         pr_data = {
@@ -268,22 +268,22 @@ diff --git a/src/db/queries.py b/src/db/queries.py
                 for i in range(10)
             ]
         }
-        
+
         # Create a large diff
         pr_diff = "\n".join([
             f"diff --git a/file{i}.py b/file{i}.py\n" +
             "\n".join([f"+line {j}" for j in range(50)])
             for i in range(10)
         ])
-        
+
         prompt = get_security_audit_prompt(pr_data, pr_diff)
-        
+
         # Should handle large diffs without error
         assert isinstance(prompt, str)
         assert len(prompt) > 1000  # Should be substantial
         assert "12345" in prompt
         assert "Major refactoring" in prompt
-    
+
     def test_get_security_audit_prompt_unicode(self):
         """Test prompt generation with unicode characters."""
         pr_data = {
@@ -308,16 +308,16 @@ diff --git a/src/db/queries.py b/src/db/queries.py
                 }
             ]
         }
-        
+
         pr_diff = """
 diff --git a/émojis.py b/émojis.py
 +# 🔒 Security check
 +def check_input(text: str) -> bool:
 +    return "🚨" not in text
 """
-        
+
         prompt = get_security_audit_prompt(pr_data, pr_diff)
-        
+
         # Check unicode is preserved
         assert "🎉" in prompt  # Title emoji
         assert "émoji-user" in prompt

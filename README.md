@@ -1,172 +1,153 @@
-# Claude Code Security Reviewer
+# Soteria Agent
 
-An AI-powered security review GitHub Action using Claude to analyze code changes for security vulnerabilities. This action provides intelligent, context-aware security analysis for pull requests using Anthropic's Claude Code tool for deep semantic security analysis. See our blog post [here](https://www.anthropic.com/news/automate-security-reviews-with-claude-code) for more details.
+Soteria reviews Git diffs with **Muse Glimmer 1.5 30B** and writes one JSON
+report to stdout. Local agents need Python 3.10+ and a running model endpoint.
+The reviewer uses the Python standard library. Local diff mode needs no GitHub
+account, model API key, package installation or repository checkout of its own
+beyond the Soteria source.
 
-## Features
+## Review a local change
 
-- **AI-Powered Analysis**: Uses Claude's advanced reasoning to detect security vulnerabilities with deep semantic understanding
-- **Diff-Aware Scanning**: For PRs, only analyzes changed files
-- **PR Comments**: Automatically comments on PRs with security findings
-- **Contextual Understanding**: Goes beyond pattern matching to understand code semantics
-- **Language Agnostic**: Works with any programming language
-- **False Positive Filtering**: Advanced filtering to reduce noise and focus on real vulnerabilities
-
-## Quick Start
-
-Add this to your repository's `.github/workflows/security.yml`:
-
-```yaml
-name: Security Review
-
-permissions:
-  pull-requests: write  # Needed for leaving PR comments
-  contents: read
-
-on:
-  pull_request:
-
-jobs:
-  security:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fetch-depth: 2
-      
-      - uses: anthropics/claude-code-security-review@main
-        with:
-          comment-pr: true
-          claude-api-key: ${{ secrets.CLAUDE_API_KEY }}
-```
-
-## Security Considerations
-
-This action is not hardened against prompt injection attacks and should only be used to review trusted PRs. We recommend [configuring your repository](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository#controlling-changes-from-forks-to-workflows-in-public-repositories) to use the "Require approval for all external contributors" option to ensure workflows only run after a maintainer has reviewed the PR.
-
-## Configuration Options
-
-### Action Inputs
-
-| Input | Description | Default | Required |
-|-------|-------------|---------|----------|
-| `claude-api-key` | Anthropic Claude API key for security analysis. <br>*Note*: This API key needs to be enabled for both the Claude API and Claude Code usage. | None | Yes |
-| `comment-pr` | Whether to comment on PRs with findings | `true` | No |
-| `upload-results` | Whether to upload results as artifacts | `true` | No |
-| `exclude-directories` | Comma-separated list of directories to exclude from scanning | None | No |
-| `claude-model` | Claude [model name](https://docs.anthropic.com/en/docs/about-claude/models/overview#model-names) to use. Defaults to Opus 5.6. | `claude-opus-5-6` | No |
-| `claudecode-timeout` | Timeout for ClaudeCode analysis in minutes | `20` | No |
-| `run-every-commit` | Run ClaudeCode on every commit (skips cache check). Warning: May increase false positives on PRs with many commits. | `false` | No |
-| `false-positive-filtering-instructions` | Path to custom false positive filtering instructions text file | None | No |
-| `custom-security-scan-instructions` | Path to custom security scan instructions text file to append to audit prompt | None | No |
-
-### Action Outputs
-
-| Output | Description |
-|--------|-------------|
-| `findings-count` | Total number of security findings |
-| `results-file` | Path to the results JSON file |
-
-## How It Works
-
-### Architecture
-
-```
-claudecode/
-├── github_action_audit.py  # Main audit script for GitHub Actions
-├── prompts.py              # Security audit prompt templates
-├── findings_filter.py      # False positive filtering logic
-├── claude_api_client.py    # Claude API client for false positive filtering
-├── json_parser.py          # Robust JSON parsing utilities
-├── requirements.txt        # Python dependencies
-├── test_*.py               # Test suites
-└── evals/                  # Eval tooling to test CC on arbitrary PRs
-```
-
-### Workflow
-
-1. **PR Analysis**: When a pull request is opened, Claude analyzes the diff to understand what changed
-2. **Contextual Review**: Claude examines the code changes in context, understanding the purpose and potential security implications
-3. **Finding Generation**: Security issues are identified with detailed explanations, severity ratings, and remediation guidance
-4. **False Positive Filtering**: Advanced filtering removes low-impact or false positive prone findings to reduce noise
-5. **PR Comments**: Findings are posted as review comments on the specific lines of code
-
-## Security Analysis Capabilities
-
-### Types of Vulnerabilities Detected
-
-- **Injection Attacks**: SQL injection, command injection, LDAP injection, XPath injection, NoSQL injection, XXE
-- **Authentication & Authorization**: Broken authentication, privilege escalation, insecure direct object references, bypass logic, session flaws
-- **Data Exposure**: Hardcoded secrets, sensitive data logging, information disclosure, PII handling violations
-- **Cryptographic Issues**: Weak algorithms, improper key management, insecure random number generation
-- **Input Validation**: Missing validation, improper sanitization, buffer overflows
-- **Business Logic Flaws**: Race conditions, time-of-check-time-of-use (TOCTOU) issues
-- **Configuration Security**: Insecure defaults, missing security headers, permissive CORS
-- **Supply Chain**: Vulnerable dependencies, typosquatting risks
-- **Code Execution**: RCE via deserialization, pickle injection, eval injection
-- **Cross-Site Scripting (XSS)**: Reflected, stored, and DOM-based XSS
-
-### False Positive Filtering
-
-The tool automatically excludes a variety of low-impact and false positive prone findings to focus on high-impact vulnerabilities:
-- Denial of Service vulnerabilities
-- Rate limiting concerns
-- Memory/CPU exhaustion issues
-- Generic input validation without proven impact
-- Open redirect vulnerabilities
-
-The false positive filtering can also be tuned as needed for a given project's security goals.
-
-### Benefits Over Traditional SAST
-
-- **Contextual Understanding**: Understands code semantics and intent, not just patterns
-- **Lower False Positives**: AI-powered analysis reduces noise by understanding when code is actually vulnerable
-- **Detailed Explanations**: Provides clear explanations of why something is a vulnerability and how to fix it
-- **Adaptive Learning**: Can be customized with organization-specific security requirements
-
-## Installation & Setup
-
-### GitHub Actions
-
-Follow the Quick Start guide above. The action handles all dependencies automatically.
-
-### Local Development
-
-To run the security scanner locally against a specific PR, see the [evaluation framework documentation](claudecode/evals/README.md).
-
-<a id="security-review-slash-command"></a>
-
-## Claude Code Integration: /security-review Command 
-
-By default, Claude Code ships a `/security-review` [slash command](https://docs.anthropic.com/en/docs/claude-code/slash-commands) that provides the same security analysis capabilities as the GitHub Action workflow, but integrated directly into your Claude Code development environment. To use this, simply run `/security-review` to perform a comprehensive security review of all pending changes.
-
-### Customizing the Command
-
-The default `/security-review` command is designed to work well in most cases, but it can also be customized based on your specific security needs. To do so: 
-
-1. Copy the [`security-review.md`](https://github.com/anthropics/claude-code-security-review/blob/main/.claude/commands/security-review.md?plain=1) file from this repository to your project's `.claude/commands/` folder. 
-2. Edit `security-review.md` to customize the security analysis. For example, you could add additional organization-specific directions to the false positive filtering instructions. 
-
-## Custom Scanning Configuration
-
-It is also possible to configure custom scanning and false positive filtering instructions, see the [`docs/`](docs/) folder for more details.  
-
-## Testing
-
-Run the test suite to validate functionality:
+Clone Soteria once and point your agent at the checkout. Run the second
+command in the repository you want reviewed.
 
 ```bash
-cd claude-code-security-review
-# Run all tests
-pytest claudecode -v
+git clone https://github.com/CimTS/Soteria-Agent.git "$HOME/Soteria-Agent"
+git diff --no-ext-diff --no-color HEAD | python3 -I "$HOME/Soteria-Agent" --diff -
 ```
 
-## Support
+Use `git diff --cached` for staged changes or `git diff origin/main...HEAD`
+for committed branch changes. Git omits untracked files from these diffs.
+From the Soteria checkout, `python3 -m soteria --diff change.patch` reads a
+saved UTF-8 Git patch. Use a successful Git command and check the reviewer
+exit code before acting on the report.
 
-For issues or questions:
-- Open an issue in this repository
-- Check the [GitHub Actions logs](https://docs.github.com/en/actions/monitoring-and-troubleshooting-workflows/viewing-workflow-run-history) for debugging information
+### Connect to Glimmer
 
-## License
+The default endpoint is `http://127.0.0.1:11450/v1`. An existing local forward
+can provide that endpoint. For a model host running llama.cpp on port 11436,
+an example forward using an SSH config alias is
 
-MIT License - see [LICENSE](LICENSE) file for details.
+```bash
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:11450:127.0.0.1:11436 model-host
+```
+
+Use your own SSH alias. Skip the forward if the port is already served.
+Check the advertised model ID with `curl -fsS http://127.0.0.1:11450/v1/models`.
+On the model host itself, set `SOTERIA_BASE_URL=http://127.0.0.1:11436/v1`.
+
+| Environment variable | Action input | Default |
+| --- | --- | --- |
+| `SOTERIA_BASE_URL` | `base-url` | `http://127.0.0.1:11450/v1` |
+| `SOTERIA_MODEL` | `model` | `Muse-Glimmer-1.5-30B` |
+| `SOTERIA_TIMEOUT_MINUTES` | `timeout-minutes` | 20 per request (socket timeout) |
+| `EXCLUDE_DIRECTORIES` | `exclude-directories` | Empty. Accepts comma-separated directories or paths |
+| `CUSTOM_SECURITY_SCAN_INSTRUCTIONS` | `custom-security-scan-instructions` | Optional [additional scan policy](docs/custom-security-scan-instructions.md) |
+| `FALSE_POSITIVE_FILTERING_INSTRUCTIONS` | `false-positive-filtering-instructions` | Optional [filter policy](docs/custom-filtering-instructions.md) |
+
+Soteria sends non-streaming JSON chat requests directly to loopback. It
+ignores proxy settings, refuses redirects and has no cloud fallback. The
+endpoint receives the diff, optional PR metadata and configured instructions.
+A tunnel forwards those requests to its destination. Trust both ends.
+
+### Interpret the result
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Review completed without retained HIGH findings. Check `findings` for other severities. |
+| 1 | At least one HIGH finding survived filtering. |
+| 2 | Invalid input, missing configuration or incomplete audit. Check `error`. |
+
+**Automated callers should inspect the report even on exit 0.** Check
+`findings` for MEDIUM and LOW issues, `analysis_summary.files_skipped` for
+gaps in coverage and `filtering_summary.model_errors` for failed second opinions.
+
+- `analysis_summary` counts reviewed text files, configured exclusions and
+  skipped changes separately. `skipped_files` lists paths and reasons. Local
+  patches distinguish `binary` from `metadata_only` changes such as renames,
+  mode changes or empty files. In PR mode the reason is `binary_or_metadata`
+  when GitHub supplies no patch and zero line changes.
+- `findings` identifies each retained file and line and suggests a fix.
+  Deleted lines use `side: LEFT`. All HIGH findings go to Glimmer for a second
+  opinion. Lower severities can be filtered by category and text. A failed
+  second opinion keeps the finding. See `filtering_summary.excluded_findings_details`
+  for removals.
+- The model only sees the supplied text hunks. It cannot browse the tree or
+  execute code. Untrusted diffs can influence the output. Inspect the report
+  before sharing it or acting on it.
+
+### Review limits
+
+Local diff input and individual GitHub responses are capped at 16 MiB each.
+PR mode accepts up to 3,000 changed files. Soteria batches complete file patches
+up to 40 KiB and accounts for JSON escaping when combining files. Split larger
+individual changes before review. Each policy file has an 8 KiB limit. Each
+model prompt has a 54 KiB UTF-8 limit including the policy and evidence.
+Oversized second opinions follow the same retain-and-report rule as other
+filter failures.
+
+An audit fails if there are no reviewable text changes, a text patch is missing,
+a finding falls outside the supplied lines, or a response omits the expected
+model ID or contains invalid JSON.
+
+## Review a GitHub pull request
+
+With a read-capable `GITHUB_TOKEN` in the environment, run the following
+from this checkout. Soteria fetches PR metadata and patches through GitHub's
+API. The token is used only for GitHub requests. The CLI posts nothing.
+
+```bash
+GITHUB_REPOSITORY=owner/repo PR_NUMBER=42 python3 -m soteria
+```
+
+The [evaluation command](soteria/evals/README.md) saves a timed report.
+
+### Optional GitHub Action
+
+Use a trusted private workflow with a dedicated runner that can reach the
+loopback endpoint. Keep public pull requests away from private runners.
+This project's hosted CI runs offline tests only. See GitHub's
+[runner security guidance](https://docs.github.com/en/actions/reference/security/secure-use#hardening-for-self-hosted-runners).
+
+```yaml
+name: Soteria review
+on: pull_request
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  review:
+    runs-on: [self-hosted, soteria]
+    steps:
+      - uses: CimTS/Soteria-Agent@main
+        id: review
+        with:
+          exclude-directories: vendor,dist
+```
+
+Pin the action to a reviewed commit in production. The runner needs Bash and
+Python 3.10+. No target checkout is needed unless you supply trusted policy
+files. The action reviews each PR event and exposes `findings-count` and
+`results-file`. A failed audit or retained HIGH fails the step.
+
+Both publication options default to `false`. Set `comment-pr: true` to post
+inline comments with Node 20+, the GitHub CLI and `pull-requests: write`.
+Set `upload-results: true` to store the full report on GitHub for seven days.
+Reports can contain sensitive findings, including excluded ones. Failed scan
+files and temporary comment inputs are removed immediately. The final report
+stays available to downstream steps in a private directory under `RUNNER_TEMP`.
+On persistent runners, remove it after the last consumer if the runner does
+not clean up its temporary directory.
+
+## Development
+
+The test suite uses Bash and Node 20+ alongside Python.
+
+```bash
+python3 -m pip install pytest==9.2.0 PyYAML==6.0.5
+python3 -m pytest -q
+node --test scripts/comment-pr-findings.test.js
+```
+
+Tests use fixtures for GitHub and model calls. The original copyright notice
+is preserved in the [MIT license](LICENSE).
