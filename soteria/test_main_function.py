@@ -209,3 +209,39 @@ def test_batching_accounts_for_json_escaping():
     with patch("soteria.glimmer.GlimmerClient.complete", return_value={"findings": []}) as complete:
         report = review_changes(changes, {})
     assert report["analysis_summary"]["batches"] == complete.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "severity, skipped, failed_filter, default, strict",
+    [
+        (None, False, False, 0, 0),
+        ("LOW", False, False, 0, 1),
+        ("MEDIUM", False, False, 0, 1),
+        ("HIGH", False, False, 1, 1),
+        (None, True, False, 0, 2),
+        ("HIGH", True, False, 1, 2),
+        ("MEDIUM", False, True, 0, 2),
+    ],
+)
+def test_strict_exit_preserves_report(
+    tmp_path, capsys, severity, skipped, failed_filter, default, strict
+):
+    from soteria.glimmer import GlimmerError
+
+    source = tmp_path / "change.patch"
+    metadata = "diff --git a/run b/run\nold mode 100644\nnew mode 100755\n"
+    source.write_text(PATCH + (metadata if skipped else ""), encoding="utf-8")
+    findings = [{**FINDING, "severity": severity}] if severity else []
+    reports = []
+    for flags, expected in [([], default), (["--strict"], strict)]:
+        responses = [{"findings": findings}, GlimmerError("offline") if failed_filter else KEEP]
+        with patch("soteria.glimmer.GlimmerClient.complete", side_effect=responses):
+            assert main([*flags, "--diff", str(source)]) == expected
+        reports.append(json.loads(capsys.readouterr().out))
+    for report in reports:
+        for batch in report["filtering_summary"]["filter_analysis"]:
+            batch.pop("runtime_seconds")
+    assert reports[0] == reports[1]
+    assert reports[1]["analysis_summary"]["files_skipped"] == int(skipped)
+    assert reports[1]["filtering_summary"]["model_errors"] == int(failed_filter)
+    assert [item["severity"] for item in reports[1]["findings"]] == ([severity] if severity else [])
