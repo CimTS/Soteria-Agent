@@ -8,7 +8,8 @@ python -m soteria.evals.run_eval example/repo#123 --verbose
 ```
 
 The [reviewer configuration](../../README.md) applies here too, including
-`SOTERIA_BASE_URL`, `SOTERIA_MODEL` and `SOTERIA_TIMEOUT_MINUTES`.
+`SOTERIA_CONFIG` (or `~/.config/soteria/config.json`), `SOTERIA_BASE_URL`,
+`SOTERIA_MODEL`, `SOTERIA_TIMEOUT_MINUTES` and optional `SOTERIA_HEAD_SHA`.
 Soteria fetches the PR through the GitHub API and reviews the diff in memory.
 It leaves the target repository untouched and posts no comments.
 
