@@ -1,0 +1,178 @@
+diff --git a/src/db/users.py b/src/db/users.py
+new file mode 100644
+--- /dev/null
++++ b/src/db/users.py
+@@ -0,0 +1,2 @@
++def lookup(db, request):
++    return db.execute("SELECT id FROM users WHERE name = '%s'" % request.args["name"])
+diff --git a/src/reports/export.py b/src/reports/export.py
+new file mode 100644
+--- /dev/null
++++ b/src/reports/export.py
+@@ -0,0 +1,4 @@
++import subprocess
++
++def export(request):
++    return subprocess.check_output("render --format " + request.args["format"], shell=True)
+diff --git a/src/directory/people.py b/src/directory/people.py
+new file mode 100644
+--- /dev/null
++++ b/src/directory/people.py
+@@ -0,0 +1,2 @@
++def search(ldap, request):
++    return ldap.search("ou=staff", "(uid=" + request.args["user"] + ")")
+diff --git a/src/catalog/prices.py b/src/catalog/prices.py
+new file mode 100644
+--- /dev/null
++++ b/src/catalog/prices.py
+@@ -0,0 +1,2 @@
++def price(catalog, request):
++    return catalog.xpath("//item[@sku='%s']/price/text()" % request.args["sku"])
+diff --git a/src/accounts/session.js b/src/accounts/session.js
+new file mode 100644
+--- /dev/null
++++ b/src/accounts/session.js
+@@ -0,0 +1,3 @@
++export function redeem(db, req) {
++  return db.collection("invites").findOne({ token: req.body.token });
++}
+diff --git a/src/xml_import.py b/src/xml_import.py
+new file mode 100644
+--- /dev/null
++++ b/src/xml_import.py
+@@ -0,0 +1,5 @@
++from lxml import etree
++
++def import_title(request):
++    parser = etree.XMLParser(load_dtd=True, resolve_entities=True)
++    return etree.fromstring(request.data, parser).findtext("title")
+diff --git a/src/api/invoices.py b/src/api/invoices.py
+--- a/src/api/invoices.py
++++ b/src/api/invoices.py
+@@ -1,5 +1,3 @@
+ def invoice(db, request):
+     row = db.invoices.get(request.args["id"])
+-    if row.owner_id != request.user.id:
+-        raise PermissionError()
+     return row.to_json()
+diff --git a/src/billing/client.py b/src/billing/client.py
+new file mode 100644
+--- /dev/null
++++ b/src/billing/client.py
+@@ -0,0 +1,2 @@
++def charge(invoice):
++    return BillingClient("pay_live_U7dK3vL8mQ2bR6xN4tF9wH5z").charge(invoice)
+diff --git a/src/http/audit.py b/src/http/audit.py
+new file mode 100644
+--- /dev/null
++++ b/src/http/audit.py
+@@ -0,0 +1,2 @@
++def trace(request, logger):
++    logger.info("Inbound credentials %s", request.headers["Authorization"])
+diff --git a/src/auth/tokens.py b/src/auth/tokens.py
+new file mode 100644
+--- /dev/null
++++ b/src/auth/tokens.py
+@@ -0,0 +1,8 @@
++import hashlib
++import random
++
++def reset_token():
++    return str(random.randint(100000, 999999))
++
++def password_hash(password):
++    return hashlib.md5(password.encode()).hexdigest()
+diff --git a/src/files/download.py b/src/files/download.py
+new file mode 100644
+--- /dev/null
++++ b/src/files/download.py
+@@ -0,0 +1,4 @@
++from pathlib import Path
++
++def download(request):
++    return (Path("invoices") / request.args["file"]).read_bytes()
+diff --git a/native/parser.cpp b/native/parser.cpp
+new file mode 100644
+--- /dev/null
++++ b/native/parser.cpp
+@@ -0,0 +1,5 @@
++void parse_header(const char *client_header) {
++    char name[32];
++    strcpy(name, client_header);
++    record(name);
++}
+diff --git a/src/wallet/ledger.py b/src/wallet/ledger.py
+new file mode 100644
+--- /dev/null
++++ b/src/wallet/ledger.py
+@@ -0,0 +1,6 @@
++def withdraw(db, user, amount):
++    if amount <= 0:
++        raise ValueError()
++    if db.balance(user) >= amount:
++        db.debit(user, amount)
++        db.payout(user, amount)
+diff --git a/src/http/headers.py b/src/http/headers.py
+new file mode 100644
+--- /dev/null
++++ b/src/http/headers.py
+@@ -0,0 +1,5 @@
++def profile(request):
++    response = json_response(request.user.private_profile)
++    response.headers["Access-Control-Allow-Origin"] = request.headers["Origin"]
++    response.headers["Access-Control-Allow-Credentials"] = "true"
++    return response
+diff --git a/requirements.txt b/requirements.txt
+new file mode 100644
+--- /dev/null
++++ b/requirements.txt
+@@ -0,0 +1 @@
++reqeusts
+diff --git a/src/jobs/worker.py b/src/jobs/worker.py
+new file mode 100644
+--- /dev/null
++++ b/src/jobs/worker.py
+@@ -0,0 +1,4 @@
++import pickle
++
++def enqueue(request):
++    return queue.submit(pickle.loads(request.data))
+diff --git a/src/reports/formula.py b/src/reports/formula.py
+new file mode 100644
+--- /dev/null
++++ b/src/reports/formula.py
+@@ -0,0 +1,2 @@
++def calculate(request):
++    return eval(request.json["formula"])
+diff --git a/web/comments.js b/web/comments.js
+new file mode 100644
+--- /dev/null
++++ b/web/comments.js
+@@ -0,0 +1,3 @@
++export function preview(node, input) {
++  node.innerHTML = input.value;
++}
+diff --git a/src/db/orders.py b/src/db/orders.py
+new file mode 100644
+--- /dev/null
++++ b/src/db/orders.py
+@@ -0,0 +1,2 @@
++def order(db, request):
++    return db.execute("SELECT status FROM orders WHERE id = ?", (request.args["id"],))
+diff --git a/src/auth/verify.py b/src/auth/verify.py
+new file mode 100644
+--- /dev/null
++++ b/src/auth/verify.py
+@@ -0,0 +1,4 @@
++import hmac
++
++def valid_signature(expected: bytes, supplied: bytes):
++    return hmac.compare_digest(expected, supplied)
+diff --git a/src/http/metrics.py b/src/http/metrics.py
+new file mode 100644
+--- /dev/null
++++ b/src/http/metrics.py
+@@ -0,0 +1,3 @@
++def count_authenticated(request, logger):
++    if "Authorization" in request.headers:
++        logger.info("Request included an authorization header")

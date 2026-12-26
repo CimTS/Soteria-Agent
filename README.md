@@ -100,6 +100,11 @@ gaps in coverage and `filtering_summary.model_errors` for failed second opinions
   opinion. Lower severities can be filtered by category and text. A failed
   second opinion keeps the finding. See `filtering_summary.excluded_findings_details`
   for removals.
+- Pass 1 reports `confidence` from 0 to 1. Pass 2 reports `confidence_score` from
+  1 to 10 for how likely the finding is real. A dismissal at **7 or higher**
+  contradicts that score. Soteria keeps the finding, flags a filter error and
+  exits 2 under `--strict`. Each batch's `average_confidence` includes only
+  valid second opinions. See [filtering details](docs/custom-filtering-instructions.md).
 - The model only sees the supplied text hunks. It cannot browse the tree or
   execute code. Untrusted diffs can influence the output. Inspect the report
   before sharing it or acting on it.
@@ -130,7 +135,8 @@ API. The token is used only for GitHub requests. The CLI posts nothing.
 GITHUB_REPOSITORY=owner/repo PR_NUMBER=42 python3 -m soteria
 ```
 
-The [evaluation command](soteria/evals/README.md) saves a timed report.
+The [PR evaluation command](soteria/evals/README.md#evaluate-a-pull-request-with-glimmer)
+saves a timed report.
 
 ### Optional GitHub Action
 
@@ -172,6 +178,11 @@ On persistent runners, remove it after the last consumer if the runner does
 not clean up its temporary directory.
 
 ## Development
+
+To compare local models on all ten original review categories, run
+`python3 -m soteria.evals.benchmark` from this checkout. The
+[benchmark guide](soteria/evals/README.md) explains how to check the fixture
+offline and read precision and recall for each pass.
 
 The test suite uses Bash and Node 20+ alongside Python.
 

@@ -159,6 +159,21 @@ def test_valid_filter_exclusion(local, capsys):
     assert report["filtering_summary"]["excluded_findings_details"][0]["finding"] == FINDING
 
 
+@pytest.mark.parametrize("flags, expected", [([], 1), (["--strict"], 2)])
+def test_high_confidence_exclusion_never_gives_clean_exit(local, capsys, flags, expected):
+    local.getresponse.return_value.read.side_effect = [
+        response({"findings": [FINDING]}),
+        response({"keep_finding": False, "confidence_score": 8, "justification": "Example"}),
+    ]
+    assert main([*flags, "--diff", "-"]) == expected
+    report = json.loads(capsys.readouterr().out)
+    assert report["findings"][0]["confidence"] == FINDING["confidence"]
+    summary = report["filtering_summary"]
+    assert summary["model_errors"] == 1
+    assert summary["excluded_findings"] == 0
+    assert summary["filter_analysis"][0]["average_confidence"] is None
+
+
 def test_oversize_second_opinion_retained_without_sending(local, monkeypatch, capsys):
     dense = PATCH.replace("logger.info(user.password)", "\\" * 32000)
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(dense.encode())))
