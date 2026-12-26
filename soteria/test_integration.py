@@ -80,7 +80,7 @@ def test_local_stdin_both_passes_no_github(local, capsys, tmp_path, monkeypatch)
     assert report["filtering_summary"]["model_errors"] == 0
     scan, check = [json.loads(c.args[2]) for c in local.request.call_args_list]
     assert scan["model"] == check["model"] == DEFAULT_MODEL
-    assert "Check app policy" in scan["messages"][0]["content"]
+    assert "\n\nAdditional review policy\n\nCheck app policy" in scan["messages"][0]["content"]
     assert "Keep app findings" in check["messages"][0]["content"]
     for call in (scan, check):
         assert "user.password" not in call["messages"][0]["content"]
@@ -153,3 +153,37 @@ def test_valid_filter_exclusion(local, capsys):
     report = json.loads(capsys.readouterr().out)
     assert report["findings"] == []
     assert report["filtering_summary"]["excluded_findings_details"][0]["finding"] == FINDING
+
+
+def test_oversize_second_opinion_retained_without_sending(local, monkeypatch, capsys):
+    dense = PATCH.replace("logger.info(user.password)", "\\" * 32000)
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(dense.encode())))
+    local.getresponse.return_value.read.return_value = response({"findings": [FINDING]})
+    assert main(["--diff", "-"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["filtering_summary"]["model_errors"] == 1
+    assert report["findings"][0]["file"] == "app.py"
+    local.request.assert_called_once()
+
+
+@pytest.mark.parametrize("source", ["stdin", "file"])
+def test_diff_read_limit(local, monkeypatch, tmp_path, source, capsys):
+    monkeypatch.setattr(
+        "soteria.github_action_audit.MAX_DIFF_BYTES", len(PATCH.encode()) - 1, raising=False
+    )
+    path = tmp_path / "change.diff"
+    path.write_bytes(PATCH.encode())
+    assert main(["--diff", "-" if source == "stdin" else str(path)]) == 2
+    assert "diff" in json.loads(capsys.readouterr().out)["error"].lower()
+    local.request.assert_not_called()
+
+
+def test_oversize_policy_file_read_is_bounded(local, monkeypatch, capsys):
+    monkeypatch.setenv("CUSTOM_SECURITY_SCAN_INSTRUCTIONS", "policy")
+    with patch("pathlib.Path.open") as opened:
+        stream = opened.return_value.__enter__.return_value
+        stream.read.return_value = b"a" * 8193
+        assert main(["--diff", "-"]) == 2
+    stream.read.assert_called_once_with(8193)
+    assert "8192" in json.loads(capsys.readouterr().out)["error"]
+    local.request.assert_not_called()

@@ -14,6 +14,7 @@ const finding = { file: 'test.py', line: 10, description: 'Unsafe deserializatio
 function fixture(t, {
   findings = [finding], eventData = event, rawFindings, files = [{ filename: 'test.py' }],
   existing = [], review = {}, reviewComments = [], fail = () => false, variables = {},
+  viewer = { id: 555 }, timeoutAt,
 } = {}) {
   const calls = [];
   const logs = [];
@@ -30,10 +31,13 @@ function fixture(t, {
     const [request, query] = args[1].split('?');
     const method = args[3];
     const data = options.input && JSON.parse(options.input);
-    calls.push({ cmd, args, request, method, data });
+    calls.push({ cmd, args, request, method, data, timeout: options.timeout, killSignal: options.killSignal });
+    if (request === timeoutAt) return { error: new Error('ETIMEDOUT'), status: null };
     if (fail(request, method, data)) return { status: 1, stderr: '::error::untrusted text' };
     let response;
-    if (method === 'GET') {
+    if (request === '/user' && method === 'GET') {
+      response = viewer;
+    } else if (method === 'GET') {
       const page = Number(new URLSearchParams(query).get('page'));
       const all = {
         [`${pull}/files`]: files,
@@ -72,7 +76,7 @@ test('publishes a review bound to the event PR and commit with right-side line n
   assert.match(comment.body, /Unsafe deserialization/);
   assert.ok(comment.body.includes('**Tool:** Soteria Agent'));
   assert.ok(comment.body.includes('**Severity:** HIGH'));
-  assert.ok(comment.body.includes('**Category:** security_issue'));
+  assert.ok(comment.body.includes('**Category:** security\\_issue'));
 });
 
 test('includes severity, category, scenario and remediation for Soteria findings', t => {
@@ -121,6 +125,12 @@ for (const [name, options, expected] of [
   ['malformed JSON', { rawFindings: '::error::untrusted text' }, 1],
   ['malformed findings list', { findings: {} }, 1],
   ['missing PR context', { eventData: {} }, 1],
+  ['zero PR number', { eventData: { pull_request: { ...event.pull_request, number: 0 } } }, 1],
+  ['negative PR number', { eventData: { pull_request: { ...event.pull_request, number: -1 } } }, 1],
+  ['missing repository name', { variables: { GITHUB_REPOSITORY: 'owner/' } }, 1],
+  ['a non-repository API path', { variables: { GITHUB_REPOSITORY: 'owner/repo/comments' } }, 1],
+  ['a parent directory', { variables: { GITHUB_REPOSITORY: 'owner/..' } }, 1],
+  ['a repository with a query string', { variables: { GITHUB_REPOSITORY: 'owner/repo?x' } }, 1],
 ]) {
   test(`no API requests for ${name}`, t => {
     const { status, calls, logs } = fixture(t, options);
@@ -150,9 +160,20 @@ test('keeps model text out of logs and CLI arguments and escapes mentions and im
   assert.doesNotMatch(payload.comments[0].body, /@someone|\n::error::|!\[img\]/);
 });
 
+test('neutralizes Markdown emphasis and automatic links across model fields', t => {
+  const { payload } = fixture(t, { findings: [{
+    ...finding, description: '__highlight__ https://example.org',
+    recommendation: 'HTTP://example.org or www.example.org or FTP://example.org',
+  }] });
+  const { body } = payload.comments[0];
+  assert.ok(body.includes('\\_\\_highlight\\_\\_'));
+  assert.doesNotMatch(body, /(?:https?|ftp):\/\/|www\./i);
+  assert.ok(body.includes('example.org'));
+});
+
 const existingComment = {
-  path: 'test.py', line: 10, commit_id: 'abc123', user: { type: 'Bot' },
-  body: '🤖 **Security Issue: Unsafe deserialization**\n\n**Severity:** HIGH\n**Category:** security_issue\n**Tool:** Soteria Agent\n',
+  path: 'test.py', line: 10, commit_id: 'abc123', user: { type: 'Bot', login: 'github-actions[bot]' },
+  body: '🤖 **Security Issue: Unsafe deserialization**\n\n**Severity:** HIGH\n**Category:** security\\_issue\n**Tool:** Soteria Agent\n',
 };
 
 test('checks all pages for duplicate Soteria comments on this commit', t => {
@@ -177,6 +198,34 @@ test('retries publish only missing comments and collapse duplicates in a single 
   const extra = { ...finding, line: 11 };
   const { payload } = fixture(t, { findings: [finding, extra, extra], existing: [existingComment] });
   assert.deepEqual(payload.comments.map(comment => comment.line), [11]);
+});
+
+test('recognizes multiple matching comments by a personal token with one identity lookup', t => {
+  const user = { type: 'User', id: 555 };
+  const { calls, posts, status } = fixture(t, {
+    findings: [finding, { ...finding, line: 11 }],
+    existing: [{ ...existingComment, user }, { ...existingComment, line: 11, user }],
+  });
+  assert.equal(status, 0);
+  assert.deepEqual(posts, []);
+  assert.equal(calls.filter(call => call.request === '/user').length, 1);
+});
+
+test('identical text from another user or bot cannot suppress a review', t => {
+  const { posts } = fixture(t, { existing: [
+    { ...existingComment, user: { type: 'User', id: 999 } },
+    { ...existingComment, user: { type: 'Bot', login: 'someone-else[bot]', id: 888 } },
+  ] });
+  assert.equal(posts.length, 1);
+});
+
+test('an unavailable identity lookup cannot suppress a review by matching unknown users', t => {
+  const { posts, status } = fixture(t, {
+    fail: request => request === '/user',
+    existing: [{ ...existingComment, user: { type: 'User', id: 555 } }],
+  });
+  assert.equal(status, 0);
+  assert.equal(posts.length, 1);
 });
 
 test('adds reactions after creating a review, tolerating reaction failures', t => {
@@ -211,6 +260,16 @@ test('an API failure during file discovery stops the review without logging raw 
   assert.equal(status, 1);
   assert.deepEqual(posts, []);
   assert.doesNotMatch(logs, /untrusted text/);
+});
+
+test('bounds every gh subprocess and avoids duplicate posts after an ambiguous timeout', t => {
+  const { status, calls, posts } = fixture(t, { timeoutAt: `${pull}/reviews` });
+  assert.equal(status, 1);
+  assert.equal(posts.length, 1);
+  for (const { timeout, killSignal } of calls) {
+    assert.ok(timeout > 0 && timeout <= 60_000);
+    assert.equal(killSignal, 'SIGKILL');
+  }
 });
 
 test('uses the original side for a deletion at the same line number', t => {

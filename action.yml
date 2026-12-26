@@ -64,6 +64,7 @@ runs:
         umask 077
         dir=$(mktemp -d "$RUNNER_TEMP/soteria.XXXXXXXX")
         report="$dir/soteria-results.json"
+        trap 'rm -f -- "$report"; rmdir -- "$dir"' EXIT
         # Import from the installed action only, even if a checkout is present.
         status=0
         python3 -I -c 'import os, sys
@@ -74,12 +75,10 @@ runs:
           echo "::error::Soteria review failed. Check the local model, PR access and configuration."
           exit "$status"
         fi
-        count=$(python3 -I - "$report" "$dir/findings.json" <<'PY'
+        count=$(python3 -I - "$report" <<'PY'
         import json, sys
         with open(sys.argv[1]) as f:
             findings = json.load(f)["findings"]
-        with open(sys.argv[2], "w") as f:
-            json.dump(findings, f)
         print(len(findings))
         PY
         )
@@ -87,6 +86,8 @@ runs:
         echo "results_file=$report" >> "$GITHUB_OUTPUT"
         echo "status=$status" >> "$GITHUB_OUTPUT"
         echo "Soteria retained $count findings."
+        # Keep the private report for downstream steps until the runner cleans RUNNER_TEMP.
+        trap - EXIT
 
     - name: Upload review
       if: steps.scan.outputs.results_file != '' && inputs.upload-results == 'true'
@@ -103,11 +104,20 @@ runs:
         GH_TOKEN: ${{ github.token }}
         REPORT: ${{ steps.scan.outputs.results_file }}
       run: |
-        cd "$(dirname "$REPORT")"
+        set -euo pipefail
+        umask 077
+        dir=$(mktemp -d "$RUNNER_TEMP/soteria-comments.XXXXXXXX")
+        trap 'rm -f -- "$dir/findings.json"; rmdir -- "$dir"' EXIT
+        cd "$dir"
+        python3 -I - "$REPORT" > findings.json <<'PY'
+        import json, sys
+        with open(sys.argv[1]) as f:
+            json.dump(json.load(f)["findings"], sys.stdout)
+        PY
         node "$GITHUB_ACTION_PATH/scripts/comment-pr-findings.js"
 
     - name: Flag high severity findings
-      if: steps.scan.outputs.status == '1'
+      if: always() && steps.scan.outputs.status == '1'
       shell: bash
       run: |
         echo "::error::Soteria retained high severity findings."

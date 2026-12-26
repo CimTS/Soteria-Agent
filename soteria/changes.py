@@ -7,6 +7,8 @@ import os
 import re
 from dataclasses import dataclass
 
+MAX_GITHUB_RESPONSE_BYTES = 16 * 1024 * 1024
+MAX_PR_FILES = 3000
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
@@ -15,6 +17,7 @@ class Change:
     filename: str
     status: str
     patch: str
+    skip_reason: str | None = None
 
     def render(self) -> str:
         src = "/dev/null" if self.status == "added" else f"a/{self.filename}"
@@ -46,14 +49,36 @@ def is_excluded(filename: str) -> bool:
     return False
 
 
-def _git_path(header: str) -> str:
+def _git_path(header: str, *, prefixed: bool = True) -> str:
     value = header.partition("\t")[0]
     if value.startswith('"'):
         # Git uses C-style octal escapes for bytes in quoted filenames.
         value = ast.literal_eval("b" + value).decode("utf-8")
-    if value == "/dev/null":
+    if not prefixed or value == "/dev/null":
         return value
     return value[2:] if value.startswith(("a/", "b/")) else value
+
+
+def _non_text_change(section: str) -> Change:
+    """Keep skipped paths visible even when the diff has no ---/+++ lines."""
+    paths, _, metadata = section.partition("\n")
+    binary = re.search(r"(?m)^(Binary files .+ differ$|GIT binary patch$)", metadata)
+    destination = re.search(r"(?m)^(?:rename|copy) to (.+)$", metadata)
+    mode = re.search(r"(?m)^(?:old mode|new file mode|deleted file mode) [0-7]+$", metadata)
+    if "\n@@" in section or not (binary or destination or mode):
+        raise ValueError("Expected a unified git diff with file headers")
+    if destination:
+        filename = _git_path(destination[1], prefixed=False)
+    else:
+        # Without a rename/copy, both Git path fields have the same length.
+        # Their separator is the middle space, even for unquoted paths with spaces.
+        middle = len(paths) // 2
+        if paths[middle : middle + 1] != " ":
+            raise ValueError("Cannot identify non-text git diff path")
+        filename = _git_path(paths[middle + 1 :])
+        if not filename or _git_path(paths[:middle]) != filename:
+            raise ValueError("Inconsistent non-text git diff paths")
+    return Change(filename, "skipped", "", "binary" if binary else "metadata_only")
 
 
 def _counts(patch: str) -> tuple[int, int]:
@@ -90,6 +115,7 @@ def local_changes(diff: str) -> list[Change]:
     """Consume git diff output without executing git or opening reviewed files."""
     if not diff.strip():
         raise ValueError("Empty diff. Pipe a nonempty git diff into --diff -")
+    diff = diff.replace("\r\n", "\n")
     sections = re.split(r"(?m)^diff --git ", diff)
     if len(sections) > 1:
         if sections[0].strip():
@@ -99,21 +125,14 @@ def local_changes(diff: str) -> list[Change]:
     for section in sections:
         header = re.search(r"(?m)^--- (.+)\n\+\+\+ (.+)\n", section)
         if not header:
-            if (
-                re.search(
-                    r"(?m)^(Binary files |GIT binary patch|rename from |copy from |old mode |new file mode |deleted file mode )",
-                    section,
-                )
-                and "\n@@" not in section
-            ):
-                continue  # No text hunks.
-            raise ValueError("Expected a unified git diff with file headers")
+            changes.append(_non_text_change(section))
+            continue
         old, new = map(_git_path, header.groups())
         status = "added" if old == "/dev/null" else "removed" if new == "/dev/null" else "modified"
         patch = section[header.end() :]
         _counts(patch)
         changes.append(Change(old if new == "/dev/null" else new, status, patch))
-    if not changes:
+    if not any(c.patch for c in changes):
         raise ValueError("No text changes to review")
     return changes
 
@@ -139,7 +158,10 @@ class GitHubActionClient:
             response = conn.getresponse()
             if response.status != 200:
                 raise RuntimeError(f"GitHub returned HTTP {response.status}")
-            return json.load(response)
+            body = response.read(MAX_GITHUB_RESPONSE_BYTES + 1)
+            if len(body) > MAX_GITHUB_RESPONSE_BYTES:
+                raise ValueError("GitHub response exceeds the size limit. Review a local diff instead.")
+            return json.loads(body)
         finally:
             conn.close()
 
@@ -155,6 +177,8 @@ class GitHubActionClient:
         expected_head = os.getenv("SOTERIA_HEAD_SHA")
         if expected_head and expected_head != pr["head"]["sha"]:
             raise RuntimeError("Pull request head no longer matches the event")
+        if not 0 < pr["changed_files"] <= MAX_PR_FILES:
+            raise ValueError("Expected a PR with 1 to 3000 changed files")
         files = []
         for page in range(1, (pr["changed_files"] + 99) // 100 + 1):
             files.extend(self._get(f"{path}/files?per_page=100&page={page}"))
@@ -170,14 +194,16 @@ class GitHubActionClient:
                 changes.append(Change(file["filename"], file["status"], ""))
                 continue
             if not file.get("patch") and not file["changes"]:
-                continue  # Binary or metadata-only change.
+                # GitHub does not distinguish binaries from metadata-only changes here.
+                changes.append(Change(file["filename"], "skipped", "", "binary_or_metadata"))
+                continue
             patch = file.get("patch") or ""
             if not patch or _counts(patch) != (file["additions"], file["deletions"]):
                 raise RuntimeError(
                     "GitHub omitted or truncated a patch. Review a local git diff instead."
                 )
             changes.append(Change(file["filename"], file["status"], patch))
-        if not changes:
+        if not any(c.patch for c in changes):
             raise ValueError("No text changes to review")
         return {
             "number": pr_number,

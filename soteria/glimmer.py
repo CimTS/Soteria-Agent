@@ -7,6 +7,9 @@ from urllib.parse import urlsplit
 
 DEFAULT_BASE_URL = "http://127.0.0.1:11450/v1"
 DEFAULT_MODEL = "Muse-Glimmer-1.5-30B"
+# Conservative UTF-8 allowance for the actual chat content, including any
+# embedded JSON, with room for generation and the server's chat template.
+MAX_PROMPT_BYTES = 54 * 1024
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
 
@@ -57,6 +60,8 @@ class GlimmerClient:
         self.timeout_seconds = int(timeout) * 60
 
     def complete(self, system: str, user: str) -> dict:
+        if len(system.encode()) + len(user.encode()) > MAX_PROMPT_BYTES:
+            raise GlimmerError("Glimmer prompt exceeds the 54 KiB input limit")
         # Direct connection. No proxy environment, redirects, GitHub token or fallback service.
         payload = {
             "model": self.model,
@@ -91,7 +96,7 @@ class GlimmerClient:
 
         try:
             envelope = _parse_json(raw)
-            if envelope.get("model", self.model) != self.model:
+            if envelope.get("model") != self.model:
                 raise GlimmerError("Unexpected model served by the local endpoint")
             choice = envelope["choices"][0]
             if choice["finish_reason"] != "stop":

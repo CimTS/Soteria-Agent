@@ -10,8 +10,9 @@ FALSE_POSITIVE_FILTERING_INSTRUCTIONS=examples/custom-false-positive-filtering.t
   python3 -m soteria --diff change.patch
 ```
 
-This policy replaces the model's default decision criteria. The deterministic
-[hard exclusions](../soteria/findings_filter.py) still run first. Describe the
+This policy replaces the model's default decision criteria. All HIGH findings reach this check.
+[Hard exclusions](../soteria/findings_filter.py) may remove lower-severity findings
+before the model runs. Describe the
 controls that actually apply to the project, and tell the reviewer when to
 retain a finding for human review. Check the assumptions in the
 [example policy](../examples/custom-false-positive-filtering.txt) before use.

@@ -1,5 +1,7 @@
 """Unit tests for HardExclusionRules in findings_filter module."""
 
+import pytest
+
 from soteria.findings_filter import HardExclusionRules
 
 
@@ -22,7 +24,7 @@ class TestHardExclusionRules:
                 "description": "This function could overwhelm memory with large inputs"
             },
             {
-                "title": "Stack overflow vulnerability",
+                "title": "Excessive recursion",
                 "description": "Infinite recursion detected"
             }
         ]
@@ -37,7 +39,7 @@ class TestHardExclusionRules:
         finding = {
             "title": "Stack overflow exploit",
             "description": "This stack overflow can be exploited to execute arbitrary code",
-            "file": "exploit.c"  # Add C file so it's not excluded by memory safety rule
+            "file": "exploit.c"
         }
 
         reason = HardExclusionRules.get_exclusion_reason(finding)
@@ -332,8 +334,8 @@ class TestHardExclusionRules:
         assert reason is not None  # Should find DOS pattern
         assert "DOS/resource exhaustion" in reason
 
-    def test_memory_safety_exclusion_non_cpp_files(self):
-        """Test that memory safety issues are excluded in non-C/C++ files."""
+    def test_memory_safety_non_cpp_files(self):
+        """Extensions alone cannot rule out unsafe operations or native bindings."""
         memory_safety_findings = [
             {
                 "title": "Buffer overflow vulnerability",
@@ -364,8 +366,7 @@ class TestHardExclusionRules:
 
         for finding in memory_safety_findings:
             reason = HardExclusionRules.get_exclusion_reason(finding)
-            assert reason is not None
-            assert "Memory safety finding in non-C/C++ code" in reason
+            assert reason is None
 
     def test_memory_safety_not_excluded_cpp_files(self):
         """Test that memory safety issues are NOT excluded in C/C++ files."""
@@ -396,7 +397,7 @@ class TestHardExclusionRules:
             reason = HardExclusionRules.get_exclusion_reason(finding)
             assert reason is None  # Should NOT be excluded
 
-    def test_memory_safety_exclusion_case_insensitive(self):
+    def test_memory_safety_case_insensitive(self):
         """Test that file extension checking is case insensitive."""
         findings = [
             {
@@ -413,8 +414,7 @@ class TestHardExclusionRules:
 
         for finding in findings:
             reason = HardExclusionRules.get_exclusion_reason(finding)
-            assert reason is not None
-            assert "Memory safety finding in non-C/C++ code" in reason
+            assert reason is None
 
     def test_memory_safety_no_file_extension(self):
         """Test handling of files without extensions."""
@@ -433,6 +433,39 @@ class TestHardExclusionRules:
 
         for finding in findings:
             reason = HardExclusionRules.get_exclusion_reason(finding)
-            # Should be excluded since they're not C/C++ files
-            assert reason is not None
-            assert "Memory safety finding in non-C/C++ code" in reason
+            assert reason is None
+
+    @pytest.mark.parametrize(
+        "extension",
+        ["hpp", "hxx", "hh", "cxx", "inl", "mm", "rs", "m", "cu", "HPP", "zig", "swift"],
+    )
+    def test_memory_safety_survives_regardless_of_extension(self, extension):
+        finding = {
+            "file": f"parser.{extension}",
+            "severity": "MEDIUM",
+            "description": "Out-of-bounds read in parser",
+        }
+        assert HardExclusionRules.get_exclusion_reason(finding) is None
+
+    @pytest.mark.parametrize("severity", ["LOW", "MEDIUM"])
+    @pytest.mark.parametrize(
+        "category,description",
+        [
+            ("data_exposure", "Open redirect reveals a private token"),
+            ("access_control", "Bypassing permissions also enables resource exhaustion"),
+            ("authentication", "No rate limiting and credentials are printed to logs"),
+            ("denial_of_service", "Out-of-bounds write and denial of service"),
+        ],
+    )
+    def test_mixed_impact_needs_review(self, severity, category, description):
+        finding = {"severity": severity, "category": category, "description": description}
+        assert HardExclusionRules.get_exclusion_reason(finding) is None
+
+    @pytest.mark.parametrize("category", ["rate_limiting", "Rate limiting", "rate-limiting"])
+    def test_generic_lower_severity_category_matches(self, category):
+        finding = {
+            "severity": "LOW",
+            "category": category,
+            "description": "Missing rate limiting on endpoint",
+        }
+        assert "rate limiting" in HardExclusionRules.get_exclusion_reason(finding)

@@ -5,7 +5,6 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
-from re import Pattern
 from typing import Any
 
 from .glimmer import GlimmerClient, GlimmerError
@@ -31,34 +30,34 @@ class HardExclusionRules:
     """Hard exclusion rules for common false positives."""
 
     # Pre-compiled regex patterns for better performance
-    _DOS_PATTERNS: list[Pattern] = [
+    _DOS_PATTERNS = (
         re.compile(r"\b(denial of service|dos attack|resource exhaustion)\b", re.IGNORECASE),
         re.compile(r"\b(exhaust|overwhelm|overload).*?(resource|memory|cpu)\b", re.IGNORECASE),
         re.compile(r"\b(infinite|unbounded).*?(loop|recursion)\b", re.IGNORECASE),
-    ]
+    )
 
-    _RATE_LIMITING_PATTERNS: list[Pattern] = [
+    _RATE_LIMITING_PATTERNS = (
         re.compile(r"\b(missing|lack of|no)\s+rate\s+limit", re.IGNORECASE),
         re.compile(r"\brate\s+limiting\s+(missing|required|not implemented)", re.IGNORECASE),
         re.compile(r"\b(implement|add)\s+rate\s+limit", re.IGNORECASE),
         re.compile(r"\bunlimited\s+(requests|calls|api)", re.IGNORECASE),
-    ]
+    )
 
-    _RESOURCE_PATTERNS: list[Pattern] = [
+    _RESOURCE_PATTERNS = (
         re.compile(r"\b(resource|memory|file)\s+leak\s+potential", re.IGNORECASE),
         re.compile(r"\bunclosed\s+(resource|file|connection)", re.IGNORECASE),
         re.compile(r"\b(close|cleanup|release)\s+(resource|file|connection)", re.IGNORECASE),
         re.compile(r"\bpotential\s+memory\s+leak", re.IGNORECASE),
         re.compile(r"\b(database|thread|socket|connection)\s+leak", re.IGNORECASE),
-    ]
+    )
 
-    _OPEN_REDIRECT_PATTERNS: list[Pattern] = [
+    _OPEN_REDIRECT_PATTERNS = (
         re.compile(r"\b(open redirect|unvalidated redirect)\b", re.IGNORECASE),
         re.compile(r"\b(redirect.(attack|exploit|vulnerability))\b", re.IGNORECASE),
         re.compile(r"\b(malicious.redirect)\b", re.IGNORECASE),
-    ]
+    )
 
-    _MEMORY_SAFETY_PATTERNS: list[Pattern] = [
+    _MEMORY_SAFETY_PATTERNS = (
         re.compile(r"\b(buffer overflow|stack overflow|heap overflow)\b", re.IGNORECASE),
         re.compile(r"\b(oob)\s+(read|write|access)\b", re.IGNORECASE),
         re.compile(r"\b(out.?of.?bounds?)\b", re.IGNORECASE),
@@ -71,90 +70,67 @@ class HardExclusionRules:
             r"\barbitrary.?(memory read|pointer dereference|memory address|memory pointer)\b",
             re.IGNORECASE,
         ),
-    ]
+    )
 
-    _REGEX_INJECTION: list[Pattern] = [
+    _REGEX_INJECTION = (
         re.compile(r"\b(regex|regular expression)\s+injection\b", re.IGNORECASE),
         re.compile(r"\b(regex|regular expression)\s+denial of service\b", re.IGNORECASE),
         re.compile(r"\b(regex|regular expression)\s+flooding\b", re.IGNORECASE),
-    ]
+    )
 
-    _SSRF_PATTERNS: list[Pattern] = [
+    _SSRF_PATTERNS = (
         re.compile(r"\b(ssrf|server\s+.?side\s+.?request\s+.?forgery)\b", re.IGNORECASE),
-    ]
+    )
+
+    _RULES = (
+        (
+            {"dos", "denial_of_service", "resource_exhaustion"},
+            _DOS_PATTERNS,
+            "Generic DOS/resource exhaustion finding (low signal)",
+        ),
+        (
+            {"rate_limit", "rate_limiting"},
+            _RATE_LIMITING_PATTERNS,
+            "Generic rate limiting recommendation",
+        ),
+        (
+            {"resource_management", "resource_leak"},
+            _RESOURCE_PATTERNS,
+            "Resource management finding",
+        ),
+        ({"open_redirect"}, _OPEN_REDIRECT_PATTERNS, "Open redirect"),
+        ({"regex_injection"}, _REGEX_INJECTION, "Regex injection"),
+    )
 
     @classmethod
     def get_exclusion_reason(cls, finding: dict[str, Any]) -> str | None:
-        """Check if a finding should be excluded based on hard rules.
+        """Reserve hard exclusions for low-signal findings with consistent evidence."""
+        # A secondary effect in the description must never hide a HIGH finding.
+        if str(finding.get("severity", "")).strip().upper() in {"HIGH", "CRITICAL"}:
+            return None
 
-        Args:
-            finding: Security finding to check
+        text = f"{finding.get('title') or ''} {finding.get('description') or ''}"
+        # Extensions cannot rule out native code, unsafe blocks or foreign calls.
+        if any(pattern.search(text) for pattern in cls._MEMORY_SAFETY_PATTERNS):
+            return None
 
-        Returns:
-            Exclusion reason if finding should be excluded, None otherwise
-        """
-        # Check if finding is in a Markdown file
-        file_path = finding.get("file", "")
-        if file_path.lower().endswith(".md"):
+        # Older callers may omit category. When supplied, require agreement
+        # with the matched rule, e.g. a disclosure can also mention a redirect.
+        category = re.sub(r"[ -]+", "_", (finding.get("category") or "").strip().lower())
+        path = (finding.get("file") or "").lower()
+        if path.endswith(".md") and category in {"", "documentation"}:
             return "Finding in Markdown documentation file"
-
-        description = finding.get("description", "")
-        title = finding.get("title", "")
-
-        # Handle None values
-        if description is None:
-            description = ""
-        if title is None:
-            title = ""
-
-        combined_text = f"{title} {description}".lower()
-
-        # Check DOS patterns
-        for pattern in cls._DOS_PATTERNS:
-            if pattern.search(combined_text):
-                return "Generic DOS/resource exhaustion finding (low signal)"
-
-        # Check rate limiting patterns
-        for pattern in cls._RATE_LIMITING_PATTERNS:
-            if pattern.search(combined_text):
-                return "Generic rate limiting recommendation"
-
-        # Check resource patterns - always exclude
-        for pattern in cls._RESOURCE_PATTERNS:
-            if pattern.search(combined_text):
-                return "Resource management finding (not a security vulnerability)"
-
-        # Check open redirect patterns
-        for pattern in cls._OPEN_REDIRECT_PATTERNS:
-            if pattern.search(combined_text):
-                return "Open redirect vulnerability (not high impact)"
-
-        # Check regex injection patterns
-        for pattern in cls._REGEX_INJECTION:
-            if pattern.search(combined_text):
-                return "Regex injection finding (not applicable)"
-
-        # Check memory safety patterns - exclude if NOT in C/C++ files
-        c_cpp_extensions = {".c", ".cc", ".cpp", ".h"}
-        file_ext = ""
-        if "." in file_path:
-            file_ext = f".{file_path.lower().split('.')[-1]}"
-
-        # If file doesn't have a C/C++ extension (including no extension), exclude memory safety findings
-        if file_ext not in c_cpp_extensions:
-            for pattern in cls._MEMORY_SAFETY_PATTERNS:
-                if pattern.search(combined_text):
-                    return "Memory safety finding in non-C/C++ code (not applicable)"
-
-        # Check SSRF patterns - exclude if in HTML files only
-        html_extensions = {".html"}
-
-        # If file has HTML extension, exclude SSRF findings
-        if file_ext in html_extensions:
-            for pattern in cls._SSRF_PATTERNS:
-                if pattern.search(combined_text):
-                    return "SSRF finding in HTML file (not applicable to client-side code)"
-
+        for categories, patterns, reason in cls._RULES:
+            if category and category not in categories:
+                continue
+            if any(pattern.search(text) for pattern in patterns):
+                return reason
+        if (
+            path.endswith(".html")
+            and category in {"", "ssrf"}
+            and any(pattern.search(text) for pattern in cls._SSRF_PATTERNS)
+        ):
+            return "SSRF finding in HTML file"
         return None
 
 
@@ -229,7 +205,11 @@ justification (a brief explanation of the decision)."""
                 continue
 
             # Only pass caller-supplied evidence. Never open a model-supplied file path.
-            evidence = json.dumps({"finding": finding, "context": pr_context or {}})
+            evidence = json.dumps(
+                {"finding": finding, "context": pr_context or {}},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
             try:
                 decision = self.client.complete(self.system, evidence)
                 _validate_decision(decision)

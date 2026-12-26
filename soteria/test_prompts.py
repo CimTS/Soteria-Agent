@@ -237,7 +237,7 @@ diff --git a/src/db/queries.py b/src/db/queries.py
         # Should contain sections for metadata and diff
         assert "PR #" in prompt or "Pull Request" in prompt
         assert "Title:" in prompt or pr_data["title"] in prompt
-        assert "Author:" in prompt or pr_data["user"]["login"] in prompt
+        assert "Author: testuser\n" in prompt
         assert "Files:" in prompt or "test.py" in prompt
 
         # Should contain the actual diff

@@ -125,3 +125,34 @@ def test_excluded_missing_patch_does_not_block_remaining_review(client, monkeypa
         report = review_changes(changes, context)
     assert report["analysis_summary"]["files_excluded"] == 1
     assert "vendor" not in complete.call_args.args[1]
+
+
+def test_mixed_pr_distinguishes_text_exclusions_and_missing_hunks(client, monkeypatch):
+    from soteria.github_action_audit import review_changes
+
+    monkeypatch.setenv("EXCLUDE_DIRECTORIES", "vendor")
+    pr = {**PR, "changed_files": 3}
+    files = [
+        FILE,
+        {"filename": "icon.png", "status": "added", "changes": 0},
+        {"filename": "vendor/old.png", "status": "removed", "changes": 0},
+    ]
+    client._get = Mock(side_effect=[pr, files, pr])
+    context, changes = client.get_pr_data("o/r", 1)
+    with patch("soteria.glimmer.GlimmerClient.complete", return_value={"findings": []}) as complete:
+        summary = review_changes(changes, context)["analysis_summary"]
+    assert summary["files_excluded"] == summary["files_reviewed"] == summary["files_skipped"] == 1
+    assert summary["skipped_files"] == [{"file": "icon.png", "reason": "binary_or_metadata"}]
+    assert ".png" not in complete.call_args.args[1]
+
+
+def test_github_response_is_bounded(client, monkeypatch):
+    monkeypatch.setattr("soteria.changes.MAX_GITHUB_RESPONSE_BYTES", 10, raising=False)
+    with patch("soteria.changes.http.client.HTTPSConnection") as https:
+        response = https.return_value.getresponse.return_value
+        response.status = 200
+        response.read.return_value = b'{"ok":true}'
+        with pytest.raises(ValueError, match="GitHub response"):
+            client._get("/")
+        response.read.assert_called_once_with(11)
+        https.return_value.close.assert_called_once()

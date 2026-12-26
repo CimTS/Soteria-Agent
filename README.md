@@ -58,21 +58,37 @@ A tunnel forwards those requests to its destination. Trust both ends.
 | 1 | At least one HIGH finding survived filtering. |
 | 2 | Invalid input, missing configuration or incomplete audit. Check `error`. |
 
-The report includes `model`, `findings`, `analysis_summary` and
-`filtering_summary`. Each retained finding identifies a file and line and
-suggests a fix. Deleted lines use `side: LEFT`. Hard exclusions run first.
-Glimmer then checks each remaining finding against the same batch of changes.
-Failed second opinions keep the finding and increment
-`filtering_summary.model_errors`. Review `excluded_findings_details` to see
-what the filters removed.
+**Automated callers should inspect the report even on exit 0.** Check
+`findings` for MEDIUM and LOW issues, `analysis_summary.files_skipped` for
+gaps in coverage and `filtering_summary.model_errors` for failed second opinions.
 
-The model only sees the supplied text hunks. It cannot browse the tree or
-execute code. Soteria groups complete file patches into 40 KiB batches. Split
-larger individual changes before review. Binary and metadata-only changes
-have no text hunks. Empty input, missing patches for changed text, malformed
-replies and findings outside the supplied lines fail the review. Treat model
-output as advice and inspect it before sharing or acting on it. Untrusted
-diffs can influence a model's output.
+- `analysis_summary` counts reviewed text files, configured exclusions and
+  skipped changes separately. `skipped_files` lists paths and reasons. Local
+  patches distinguish `binary` from `metadata_only` changes such as renames,
+  mode changes or empty files. In PR mode the reason is `binary_or_metadata`
+  when GitHub supplies no patch and zero line changes.
+- `findings` identifies each retained file and line and suggests a fix.
+  Deleted lines use `side: LEFT`. All HIGH findings go to Glimmer for a second
+  opinion. Lower severities can be filtered by category and text. A failed
+  second opinion keeps the finding. See `filtering_summary.excluded_findings_details`
+  for removals.
+- The model only sees the supplied text hunks. It cannot browse the tree or
+  execute code. Untrusted diffs can influence the output. Inspect the report
+  before sharing it or acting on it.
+
+### Review limits
+
+Local diff input and individual GitHub responses are capped at 16 MiB each.
+PR mode accepts up to 3,000 changed files. Soteria batches complete file patches
+up to 40 KiB and accounts for JSON escaping when combining files. Split larger
+individual changes before review. Each policy file has an 8 KiB limit. Each
+model prompt has a 54 KiB UTF-8 limit including the policy and evidence.
+Oversized second opinions follow the same retain-and-report rule as other
+filter failures.
+
+An audit fails if there are no reviewable text changes, a text patch is missing,
+a finding falls outside the supplied lines, or a response omits the expected
+model ID or contains invalid JSON.
 
 ## Review a GitHub pull request
 
@@ -117,12 +133,18 @@ files. The action reviews each PR event and exposes `findings-count` and
 Both publication options default to `false`. Set `comment-pr: true` to post
 inline comments with Node 20+, the GitHub CLI and `pull-requests: write`.
 Set `upload-results: true` to store the full report on GitHub for seven days.
-Reports can contain sensitive findings, including excluded ones.
+Reports can contain sensitive findings, including excluded ones. Failed scan
+files and temporary comment inputs are removed immediately. The final report
+stays available to downstream steps in a private directory under `RUNNER_TEMP`.
+On persistent runners, remove it after the last consumer if the runner does
+not clean up its temporary directory.
 
 ## Development
 
+The test suite uses Bash and Node 20+ alongside Python.
+
 ```bash
-python3 -m pip install pytest PyYAML
+python3 -m pip install pytest==9.2.0 PyYAML==6.0.5
 python3 -m pytest -q
 node --test scripts/comment-pr-findings.test.js
 ```

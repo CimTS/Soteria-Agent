@@ -99,3 +99,37 @@ def test_hard_rules_only_and_empty_input():
     ok, result, stats = filtering.filter_findings([])
     assert ok and not result["filtered_findings"] and not result["excluded_findings"]
     assert result["analysis_summary"]["average_confidence"] is None
+
+
+@pytest.mark.parametrize(
+    "file,description",
+    [
+        ("auth.py", "Logging exposes tokens and there is no rate limiting"),
+        ("parser.hpp", "Memory corruption can cause denial of service"),
+        ("app.rs", "Unsafe block permits an out-of-bounds read"),
+        ("login.js", "Open redirect also reveals a private token"),
+        ("guide.md", "Sensitive record published"),
+        ("index.html", "SSRF"),
+    ],
+)
+def test_high_findings_reach_second_pass_and_survive_model_failure(file, description):
+    client = Mock(spec=GlimmerClient)
+    client.complete.side_effect = GlimmerError("offline")
+    finding = {**FINDING, "severity": "HIGH", "file": file, "description": description}
+    _, result, stats = FindingsFilter(client).filter_findings([finding])
+    client.complete.assert_called_once()
+    assert json.loads(client.complete.call_args.args[1])["finding"] == finding
+    assert stats.hard_excluded == 0 and stats.model_errors == 1
+    assert result["filtered_findings"][0]["severity"] == "HIGH"
+
+
+def test_second_pass_uses_compact_utf8_evidence():
+    client = Mock(spec=GlimmerClient)
+    client.complete.return_value = RETAIN
+    finding = {**FINDING, "file": "日志.py"}
+    context = {"diff": "+print('こんにちは')"}
+    FindingsFilter(client).filter_findings([finding], context)
+    evidence = client.complete.call_args.args[1]
+    assert evidence == json.dumps(
+        {"finding": finding, "context": context}, ensure_ascii=False, separators=(",", ":")
+    )

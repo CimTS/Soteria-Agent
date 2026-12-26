@@ -1,6 +1,7 @@
 """Offline tests for the PR evaluation API and CLI."""
 
 import json
+import stat
 from unittest.mock import Mock
 
 import pytest
@@ -118,3 +119,36 @@ def test_invalid_case_fails_before_review(review, tmp_path, value):
     assert exc.value.code == 2
     review.assert_not_called()
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("existing", ["missing", "public", "symlink"])
+def test_eval_reports_are_private_even_on_overwrite(review, tmp_path, existing):
+    output = tmp_path / "pr_owner_repo_7.json"
+    target = tmp_path / "unrelated"
+    target.write_text("preserve")
+    if existing == "public":
+        output.write_text("old report")
+        output.chmod(0o644)
+    elif existing == "symlink":
+        output.symlink_to(target)
+
+    assert main(["owner/repo#7", "--output-dir", str(tmp_path)]) == 0
+    assert not output.is_symlink()
+    assert stat.S_IMODE(output.stat().st_mode) == 0o600
+    assert json.loads(output.read_text())["success"]
+    assert target.read_text() == "preserve"
+    assert set(tmp_path.iterdir()) == {output, target}
+
+
+def test_interrupted_eval_write_preserves_previous_report(review, tmp_path, monkeypatch):
+    output = tmp_path / "pr_owner_repo_7.json"
+    output.write_text("previous")
+
+    def fail(*args):
+        raise OSError("replace failed")
+
+    monkeypatch.setattr("pathlib.Path.replace", fail)
+    with pytest.raises(OSError, match="replace failed"):
+        main(["owner/repo#7", "--output-dir", str(tmp_path)])
+    assert list(tmp_path.iterdir()) == [output]
+    assert output.read_text() == "previous"

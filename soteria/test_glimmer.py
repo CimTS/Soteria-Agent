@@ -151,3 +151,25 @@ def test_connection_errors(error, isolated_config):
     with pytest.raises(GlimmerError, match="connection"):
         GlimmerClient().complete("s", "u")
     conn.close.assert_called_once()
+
+
+def test_ipv6_loopback(isolated_config, monkeypatch):
+    monkeypatch.setenv("SOTERIA_BASE_URL", "http://[::1]:11450/v1")
+    conn = isolated_config.return_value
+    conn.getresponse.return_value.read.return_value = envelope('{"findings":[]}')
+    assert GlimmerClient().complete("s", "u") == {"findings": []}
+    isolated_config.assert_called_once_with("::1", 11450, timeout=1200)
+
+
+def test_model_identity_is_required(isolated_config):
+    reply = json.loads(envelope('{"findings":[]}'))
+    del reply["model"]
+    isolated_config.return_value.getresponse.return_value.read.return_value = json.dumps(reply).encode()
+    with pytest.raises(GlimmerError, match="model"):
+        GlimmerClient().complete("s", "u")
+
+
+def test_full_prompt_budget_precedes_network(isolated_config):
+    with pytest.raises(GlimmerError, match="prompt"):
+        GlimmerClient().complete("a" * 8192, "界" * 16000)
+    isolated_config.assert_not_called()

@@ -12,6 +12,7 @@ from .findings_filter import FindingsFilter
 from .glimmer import GlimmerClient, GlimmerError
 from .prompts import AUDIT_SYSTEM, get_security_audit_prompt
 
+MAX_DIFF_BYTES = 16 * 1024 * 1024
 # Leave room for instructions and generation in the 65,536 token server slot.
 BATCH_BYTES = 40 * 1024
 
@@ -20,8 +21,10 @@ def _instructions(variable: str) -> str:
     filename = os.getenv(variable)
     if not filename:
         return ""
-    text = Path(filename).read_text(encoding="utf-8")
-    if not text.strip() or len(text.encode()) > 8192:
+    with Path(filename).open("rb") as policy:
+        raw = policy.read(8193)
+    text = raw.decode("utf-8") if len(raw) <= 8192 else ""
+    if not text.strip():
         raise ValueError(f"{variable} must point to a nonempty file of at most 8192 bytes")
     return text
 
@@ -29,10 +32,12 @@ def _instructions(variable: str) -> str:
 def _batches(changes):
     batch, size = [], 0
     for change in changes:
-        length = len(change.render().encode())
-        if length > BATCH_BYTES:
+        rendered = change.render()
+        if len(rendered.encode()) > BATCH_BYTES:
             raise ValueError("One file patch exceeds 40 KiB. Split it into smaller diffs for review.")
-        if size + length > BATCH_BYTES:
+        # Allow for escaping when this diff becomes evidence inside a JSON string.
+        length = len(json.dumps(rendered, ensure_ascii=False).encode()) - 2
+        if batch and size + length > BATCH_BYTES:
             yield batch
             batch, size = [], 0
         batch.append(change)
@@ -80,9 +85,13 @@ def _findings(result: dict, batch: list[Change]) -> list[dict]:
 def review_changes(changes: list[Change], context: dict) -> dict:
     """Use the same local model for review and the evidence-based second pass."""
     client = GlimmerClient()
-    system = AUDIT_SYSTEM + _instructions("CUSTOM_SECURITY_SCAN_INSTRUCTIONS")
+    system = AUDIT_SYSTEM
+    if policy := _instructions("CUSTOM_SECURITY_SCAN_INSTRUCTIONS"):
+        system += "\nAdditional review policy\n\n" + policy
     filtering = FindingsFilter(client, _instructions("FALSE_POSITIVE_FILTERING_INSTRUCTIONS"))
-    selected = [c for c in changes if not is_excluded(c.filename)]
+    included = [c for c in changes if not is_excluded(c.filename)]
+    selected = [c for c in included if not c.skip_reason]
+    skipped = [{"file": c.filename, "reason": c.skip_reason} for c in included if c.skip_reason]
     if not selected:
         raise ValueError("No text changes remain after exclusions")
 
@@ -107,7 +116,9 @@ def review_changes(changes: list[Change], context: dict) -> dict:
         "analysis_summary": {
             "review_completed": True,
             "files_reviewed": len(selected),
-            "files_excluded": len(changes) - len(selected),
+            "files_excluded": len(changes) - len(included),
+            "files_skipped": len(skipped),
+            "skipped_files": skipped,
             "batches": len(reports),
             **{
                 f"{level.lower()}_severity": sum(f["severity"] == level for f in kept)
@@ -136,7 +147,13 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.diff is not None:
-            raw = sys.stdin.buffer.read() if args.diff == "-" else Path(args.diff).read_bytes()
+            if args.diff == "-":
+                raw = sys.stdin.buffer.read(MAX_DIFF_BYTES + 1)
+            else:
+                with Path(args.diff).open("rb") as source:
+                    raw = source.read(MAX_DIFF_BYTES + 1)
+            if len(raw) > MAX_DIFF_BYTES:
+                raise ValueError("Local diff exceeds the 16 MiB input limit")
             output = review_changes(local_changes(raw.decode("utf-8")), {})
         else:
             repo = os.getenv("GITHUB_REPOSITORY")

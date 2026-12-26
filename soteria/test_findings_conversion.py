@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Unit tests for findings conversion and edge cases.
 """
@@ -18,7 +17,7 @@ def filter_findings_simple(filter_instance, findings):
     if findings is None:
         raise TypeError("'NoneType' object is not iterable")
 
-    success, results, stats = filter_instance.filter_findings(findings)
+    success, results, _ = filter_instance.filter_findings(findings)
     if success:
         kept = results.get('filtered_findings', [])
         excluded = results.get('excluded_findings', [])
@@ -77,6 +76,7 @@ class TestFindingsConversionEdgeCases:
 
         filter = create_simple_filter()
         kept, excluded = filter_findings_simple(filter, findings)
+        assert not excluded
 
         # Extra fields should be preserved
         assert len(kept) == 1
@@ -96,6 +96,7 @@ class TestFindingsConversionEdgeCases:
 
         filter = create_simple_filter()
         kept, excluded = filter_findings_simple(filter, findings)
+        assert not excluded
 
         assert len(kept) == 1
         assert '用户输入' in kept[0]['description']
@@ -113,6 +114,7 @@ class TestFindingsConversionEdgeCases:
 
         filter = create_simple_filter()
         kept, excluded = filter_findings_simple(filter, findings)
+        assert not excluded
 
         # Should not crash on long descriptions
         assert len(kept) == 1
@@ -130,17 +132,17 @@ class TestFindingsConversionEdgeCases:
         filter = create_simple_filter()
         kept, excluded = filter_findings_simple(filter, findings)
 
-        # Special characters shouldn't break filtering
-        assert len(kept) == 3  # "Missing rate limiting" should be excluded
-        assert len(excluded) == 1
+        # HIGH findings are retained when no second opinion is available.
+        assert kept == findings
+        assert not excluded
 
     def test_case_sensitivity_in_exclusions(self):
         """Test case sensitivity in exclusion rules."""
         findings = [
-            {'severity': 'HIGH', 'description': 'DENIAL OF SERVICE attack'},
-            {'severity': 'HIGH', 'description': 'Denial Of Service issue'},
-            {'severity': 'HIGH', 'description': 'dos vulnerability'},
-            {'severity': 'HIGH', 'description': 'DoS attack vector'},
+            {'severity': 'LOW', 'description': 'DENIAL OF SERVICE attack'},
+            {'severity': 'LOW', 'description': 'Denial Of Service issue'},
+            {'severity': 'LOW', 'description': 'dos vulnerability'},
+            {'severity': 'LOW', 'description': 'DoS attack vector'},
         ]
 
         filter = create_simple_filter()
@@ -165,6 +167,7 @@ class TestFindingsConversionEdgeCases:
 
         filter = create_simple_filter()
         kept, excluded = filter_findings_simple(filter, findings)
+        assert not excluded
 
         # All should be processed regardless of severity format
         assert len(kept) == 7
@@ -184,6 +187,7 @@ class TestFindingsConversionEdgeCases:
 
         filter = create_simple_filter()
         kept, excluded = filter_findings_simple(filter, findings)
+        assert not excluded
 
         # Should handle JSON-like content in descriptions
         assert len(kept) == 2
@@ -199,17 +203,14 @@ class TestHardExclusionRulesEdgeCases:
             'description': 'Denial of service via rate limiting bypass allows brute force attack'
         }
 
-        # Matches both DOS and rate limiting patterns
-        reason = HardExclusionRules.get_exclusion_reason(finding)
-        assert reason is not None
-        assert "DOS" in reason  # Should match DOS pattern first
+        assert HardExclusionRules.get_exclusion_reason(finding) is None
 
     def test_pattern_boundary_matching(self):
         """Test pattern matching at word boundaries."""
         findings = [
-            {'severity': 'HIGH', 'description': 'dosomething() function'},  # Should not match DOS
-            {'severity': 'HIGH', 'description': 'windows path issue'},  # Should not match
-            {'severity': 'HIGH', 'description': 'pseudorandom number'},  # Should not match
+            {'severity': 'LOW', 'description': 'dosomething() function'},  # Should not match DOS
+            {'severity': 'LOW', 'description': 'windows path issue'},  # Should not match
+            {'severity': 'LOW', 'description': 'pseudorandom number'},  # Should not match
         ]
 
         filter = create_simple_filter()
@@ -223,7 +224,7 @@ class TestHardExclusionRulesEdgeCases:
         """Test findings with HTML entities."""
         findings = [
             {'severity': 'HIGH', 'description': 'XSS via &lt;script&gt; tag'},
-            {'severity': 'HIGH', 'description': 'Missing rate limiting &amp; throttling'},
+            {'severity': 'LOW', 'description': 'Missing rate limiting &amp; throttling'},
         ]
 
         filter = create_simple_filter()
@@ -244,7 +245,7 @@ class TestHardExclusionRulesEdgeCases:
                 This could lead to data exposure.'''
             },
             {
-                'severity': 'HIGH',
+                'severity': 'LOW',
                 'description': '''Performance issue that could
                 cause denial of service under
                 heavy load conditions.'''
@@ -268,7 +269,7 @@ class TestFilteringCombinations:
         findings = [
             {'severity': 'HIGH', 'description': 'SQL injection'},  # Valid
             {'description': 'Missing severity'},  # Valid (no exclusion pattern)
-            {'severity': 'HIGH', 'description': 'Missing rate limiting'},  # Excludable
+            {'severity': 'HIGH', 'description': 'Missing rate limiting'},  # Needs a second opinion
             {'severity': 'MEDIUM', 'description': 'XSS vulnerability'},  # Valid
             {'severity': 'LOW', 'description': 'Denial of service attack'},  # Excludable
             {'severity': '', 'description': ''},  # Valid (no exclusion pattern)
@@ -278,13 +279,9 @@ class TestFilteringCombinations:
         filter = create_simple_filter()
         kept, excluded = filter_findings_simple(filter, findings)
 
-        assert len(kept) == 5  # All except rate limiting and DOS
-        assert len(excluded) == 2  # Rate limiting, DOS
-
-        # Verify excluded findings
-        excluded_descs = [e['finding']['description'] for e in excluded]
-        assert 'Missing rate limiting' in excluded_descs
-        assert 'Denial of service attack' in excluded_descs
+        assert len(kept) == 6
+        assert findings[2] in kept
+        assert [e['finding'] for e in excluded] == [findings[4]]
 
     def test_duplicate_findings(self):
         """Test handling of duplicate findings."""
@@ -293,6 +290,7 @@ class TestFilteringCombinations:
 
         filter = create_simple_filter()
         kept, excluded = filter_findings_simple(filter, findings)
+        assert not excluded
 
         # All duplicates should be kept (deduplication not filter's job)
         assert len(kept) == 3
@@ -308,6 +306,7 @@ class TestFilteringCombinations:
 
         filter = create_simple_filter()
         kept, excluded = filter_findings_simple(filter, findings)
+        assert not excluded
 
         # All should be kept despite similarity
         assert len(kept) == 4

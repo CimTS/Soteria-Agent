@@ -4,6 +4,8 @@
 const fs = require('node:fs');
 const childProcess = require('node:child_process');
 
+class GitHubRequestFailed extends Error {}
+
 function ghApi(endpoint, data) {
   const args = ['api', endpoint, '--method', data ? 'POST' : 'GET'];
   if (data) args.push('--input', '-');
@@ -12,9 +14,12 @@ function ghApi(endpoint, data) {
     encoding: 'utf8',
     input: data ? JSON.stringify(data) : undefined,
     maxBuffer: 32 * 1024 * 1024,
+    timeout: 30_000,
+    killSignal: 'SIGKILL',
   });
   // GitHub errors and JSON parse exceptions can echo untrusted PR content.
-  if (result.error || result.status !== 0) throw new Error('GitHub API request failed');
+  if (result.error || result.signal) throw new Error('GitHub CLI execution interrupted');
+  if (result.status !== 0) throw new GitHubRequestFailed('GitHub API request failed');
   return JSON.parse(result.stdout);
 }
 
@@ -40,7 +45,8 @@ function addReactions(repo, commentId) {
 // Keep model text on one line per field. Disable Markdown links, images and mentions.
 function plainText(value) {
   return String(value).replace(/\s+/g, ' ').trim()
-    .replace(/[\\`*\[\]<>~]/g, '\\$&')
+    .replace(/[\\`*_\[\]<>~]/g, '\\$&')
+    .replace(/:(?=\/\/)|www(?=\.)/gi, '$&\u200b')
     .replaceAll('@', '@\u200b');
 }
 
@@ -72,7 +78,8 @@ function publish(env) {
 
   const { pull_request: pr } = JSON.parse(fs.readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
   const sha = pr?.head?.sha;
-  if (!env.GITHUB_REPOSITORY || !Number.isSafeInteger(pr?.number) || !sha) {
+  const validRepo = /^[a-z0-9][a-z0-9_-]*\/(?!\.{1,2}$)[a-z0-9_.-]+$/i.test(env.GITHUB_REPOSITORY);
+  if (!validRepo || !Number.isSafeInteger(pr?.number) || pr.number < 1 || !sha) {
     throw new Error('Missing pull request context');
   }
   const repo = `/repos/${env.GITHUB_REPOSITORY}`;
@@ -96,10 +103,27 @@ function publish(env) {
 
   // GitHub can re-map older comments to the current commit. Deduplicate only
   // findings actually posted for this head, including partially completed retries.
+  let viewerId;
   for (const comment of pages(`${pull}/comments`)) {
-    if (comment.user?.type === 'Bot' && (comment.original_commit_id ?? comment.commit_id) === sha && comment.body) {
-      pending.delete(commentKey(comment));
+    if ((comment.original_commit_id ?? comment.commit_id) !== sha || !comment.body) continue;
+    const key = commentKey(comment);
+    if (!pending.has(key)) continue;
+    // Installation tokens cannot use /user. The workflow's built-in token
+    // posts as github-actions[bot]. For personal tokens verify the account ID.
+    const user = comment.user;
+    if (user?.type === 'Bot' && user.login === 'github-actions[bot]') {
+      pending.delete(key);
+      continue;
     }
+    if (!Number.isSafeInteger(user?.id) || user.id < 1) continue;
+    if (viewerId === undefined) {
+      try {
+        viewerId = ghApi('/user').id ?? null;
+      } catch {
+        viewerId = null;
+      }
+    }
+    if (viewerId === user.id) pending.delete(key);
   }
   if (!pending.size) {
     console.log('Soteria already posted these findings for this commit');
@@ -110,7 +134,10 @@ function publish(env) {
   let review;
   try {
     review = ghApi(`${pull}/reviews`, { commit_id: sha, event: 'COMMENT', comments });
-  } catch {
+  } catch (error) {
+    // A timeout or unreadable response may be a successful write. Do not
+    // immediately repost the same comments when the outcome is unknown.
+    if (!(error instanceof GitHubRequestFailed)) throw error;
     // An out-of-diff line can invalidate the entire review. Retry each comment
     // separately so the valid ones still appear.
     console.log('Could not create a review. Trying individual comments.');

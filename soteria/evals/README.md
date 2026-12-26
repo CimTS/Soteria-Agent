@@ -13,7 +13,7 @@ Soteria fetches the PR through the GitHub API and reviews the diff in memory.
 It leaves the target repository untouched and posts no comments.
 
 The command saves `eval_results/pr_example_repo_123.json`. Use `--output-dir PATH`
-to choose another directory. Repeating a run replaces the same PR's report.
+to choose another directory. Repeating a run atomically replaces the same PR's report with a private (0600) file.
 The report includes elapsed time, a preview of up to ten findings, all retained
 findings and the analysis and filtering summaries. Treat the report as sensitive.
 `--verbose` also prints findings to the terminal.

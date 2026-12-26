@@ -151,3 +151,61 @@ def test_removed_file_uses_left_side():
     ):
         result = review_changes(changes, {})
     assert result["findings"][0]["side"] == "LEFT"
+
+
+@pytest.mark.parametrize(
+    ("section", "name", "reason"),
+    [
+        ("a/icon.png b/icon.png\nBinary files a/icon.png and b/icon.png differ", "icon.png", "binary"),
+        ("a/img b/img\nGIT binary patch\nliteral 1\nexample", "img", "binary"),
+        ("a/my tool b/my tool\nold mode 100644\nnew mode 100755", "my tool", "metadata_only"),
+        ("a/file b/file\nnew file mode 100644\nindex 0000000..e69de29", "file", "metadata_only"),
+        ("a/file b/file\ndeleted file mode 100644\nindex e69de29..0000000", "file", "metadata_only"),
+        (
+            "a/old b/a/new\nsimilarity index 100%\nrename from old\nrename to a/new",
+            "a/new",
+            "metadata_only",
+        ),
+        (
+            r'"a/caf\303\251" "b/caf\303\251"' + "\nold mode 100644\nnew mode 100755",
+            "café",
+            "metadata_only",
+        ),
+    ],
+)
+def test_mixed_diff_reports_skipped_files(section, name, reason):
+    diff = PATCH + "diff --git " + section + "\n"
+    with patch("soteria.glimmer.GlimmerClient.complete", return_value={"findings": []}) as complete:
+        summary = review_changes(local_changes(diff), {})["analysis_summary"]
+    assert summary["files_reviewed"] == summary["files_skipped"] == 1
+    assert summary["skipped_files"] == [{"file": name, "reason": reason}]
+    assert summary["files_excluded"] == 0
+    assert section not in complete.call_args.args[1]
+
+
+def test_crlf_diff_and_excluded_metadata(monkeypatch):
+    monkeypatch.setenv("EXCLUDE_DIRECTORIES", "generated")
+    diff = PATCH + "diff --git a/generated/run b/generated/run\nold mode 100644\nnew mode 100755\n"
+    changes = local_changes(diff.replace("\n", "\r\n"))
+    with patch("soteria.glimmer.GlimmerClient.complete", return_value={"findings": []}) as complete:
+        summary = review_changes(changes, {})["analysis_summary"]
+    assert summary["files_reviewed"] == summary["files_excluded"] == 1
+    assert summary["files_skipped"] == 0
+    assert "\r" not in complete.call_args.args[1] and "app.py" in complete.call_args.args[1]
+
+
+def test_no_nontext_only_clean_review():
+    with pytest.raises(ValueError, match="No text"):
+        local_changes("diff --git a/logo b/logo\nBinary files a/logo and b/logo differ\n")
+
+
+def test_truncated_hunk_not_misidentified_as_metadata():
+    with pytest.raises(ValueError):
+        local_changes(PATCH + "diff --git a/x b/x\nnew file mode 100644\n@@ -0,0 +1 @@\n+foo\n")
+
+
+def test_batching_accounts_for_json_escaping():
+    changes = [Change(path, "added", "@@ -0,0 +1 @@\n+" + "\\" * 16000) for path in ["a", "b"]]
+    with patch("soteria.glimmer.GlimmerClient.complete", return_value={"findings": []}) as complete:
+        report = review_changes(changes, {})
+    assert report["analysis_summary"]["batches"] == complete.call_count == 2
