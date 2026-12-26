@@ -1,7 +1,8 @@
 # Soteria Agent
 
-Soteria reviews Git diffs with **Muse Glimmer 1.5 30B** and writes one JSON
-report to stdout. Local agents need Python 3.10+ and a running model endpoint.
+Soteria reviews Git diffs with a local OpenAI-compatible model endpoint (such
+as **Muse Glimmer 1.5 30B** via llama.cpp) and writes one JSON report to
+stdout. Local agents need Python 3.10+ and a running model endpoint.
 The reviewer uses the Python standard library. Local diff mode needs no GitHub
 account, model API key, package installation or repository checkout of its own
 beyond the Soteria source.
@@ -58,6 +59,7 @@ On the model host itself, point `base_url` (or `SOTERIA_BASE_URL`) at
 | `EXCLUDE_DIRECTORIES` | — | `exclude-directories` | Empty. Accepts comma-separated directories or paths |
 | `CUSTOM_SECURITY_SCAN_INSTRUCTIONS` | — | `custom-security-scan-instructions` | Optional [additional scan policy](docs/custom-security-scan-instructions.md) |
 | `FALSE_POSITIVE_FILTERING_INSTRUCTIONS` | — | `false-positive-filtering-instructions` | Optional [filter policy](docs/custom-filtering-instructions.md) |
+| `SOTERIA_HEAD_SHA` | — | — | Optional PR-mode expected head commit SHA (fails on drift) |
 
 Soteria sends non-streaming JSON chat requests directly to loopback. It
 ignores proxy settings, refuses redirects and has no cloud fallback. The
@@ -107,10 +109,12 @@ gaps in coverage and `filtering_summary.model_errors` for failed second opinions
 Local diff input and individual GitHub responses are capped at 16 MiB each.
 PR mode accepts up to 3,000 changed files. Soteria batches complete file patches
 up to 40 KiB and accounts for JSON escaping when combining files. Split larger
-individual changes before review. Each policy file has an 8 KiB limit. Each
-model prompt has a 54 KiB UTF-8 limit including the policy and evidence.
-Oversized second opinions follow the same retain-and-report rule as other
-filter failures.
+individual changes before review. The local config file (`SOTERIA_CONFIG` or
+`~/.config/soteria/config.json`) has an 8 KiB (`8192`-byte) limit and accepts
+only `base_url`, `model`, and `timeout_minutes`. Each policy file has an 8 KiB
+limit. Each model prompt has a 54 KiB UTF-8 limit including the policy and
+evidence. Oversized second opinions follow the same retain-and-report rule as
+other filter failures.
 
 An audit fails if there are no reviewable text changes, a text patch is missing,
 a finding falls outside the supplied lines, or a response omits the expected
