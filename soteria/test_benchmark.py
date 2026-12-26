@@ -233,3 +233,59 @@ def test_custom_scope_or_policy_cannot_silently_skew_scores(model, monkeypatch, 
     monkeypatch.setenv(variable, "src")
     assert benchmark.main([]) == 1
     model.assert_not_called()
+
+
+def test_rubric_and_measurements_reach_the_real_pipeline(model):
+    report = finding(*EXPECTED[0])
+    control = finding("src/http/metrics.py", 3, "Possible credential log")
+    model.side_effect = [
+        {"findings": [report, control]},
+        KEEP,
+        {"keep_finding": False, "confidence_score": 2, "justification": "Constant log"},
+    ]
+    result = benchmark.run_benchmark(benchmark.load_fixture()[0])
+    scan, check, _ = [c.args[0] for c in model.call_args_list]
+    for risk in ("NoSQL", "LDAP", "XPath", "XXE", "typosquat", "race", "DOM", "deserialization"):
+        assert risk in scan
+    assert "test-only" in check and "filename" in check and "credentials" in check
+    assert "untrusted input" in check and "server-side" in check
+    assert len(scan.encode()) < 2400 and len(check.encode()) < 1600
+    assert result.get("retention") == 0.5
+    assert result["contradictions"] == result["model_errors"] == 0
+    assert result["pass_1"]["control_findings"] == 1
+    assert result["pass_2"]["control_findings"] == 0
+
+
+def test_contradiction_count_excludes_other_failures(model):
+    model.side_effect = [
+        {"findings": [finding(*item) for item in EXPECTED[:4]]},
+        {"keep_finding": False, "confidence_score": 7, "justification": "Dismiss"},
+        {"keep_finding": False, "confidence_score": 6.99, "justification": "Dismiss"},
+        GlimmerError("unavailable"),
+        KEEP,
+    ]
+    result = benchmark.run_benchmark(benchmark.load_fixture()[0])
+    assert result.get("contradictions") == 1 and result["model_errors"] == 2
+    assert result["retention"] is None and result["pass_2"] is None
+    kept = result["review"]["findings"]
+    assert kept[0]["_filter_metadata"]["keep_finding"] is False
+    assert "keep_finding" not in kept[1]["_filter_metadata"]
+
+
+def test_historical_exclusions_and_empty_denominator(model):
+    model.return_value = {"findings": []}
+    changes, _ = benchmark.load_fixture()
+    result = benchmark.run_benchmark(changes)
+    assert "retention" in result and result["retention"] is None
+    assert result["contradictions"] == 0
+    model.side_effect = [
+        {"findings": [finding(*item) for item in EXPECTED[:2]]},
+        {"keep_finding": False, "confidence_score": 2, "justification": "Dismiss"},
+        KEEP,
+    ]
+    review = benchmark.run_benchmark(changes)["review"]
+    # Historical reports stored conflicting dismissals in excluded_findings_details.
+    review["filtering_summary"]["excluded_findings_details"][0]["confidence_score"] = 8
+    result = benchmark.measure(review, len(changes))
+    assert result["contradictions"] == 1 and result["model_errors"] == 0
+    assert result["retention"] == 0.5 and result["pass_2"]["true_positives"] == 1

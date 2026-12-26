@@ -53,6 +53,12 @@ and fixture hash. Keep the model server settings fixed.
 - `pass_1` scores all findings, including hard-rule and model exclusions.
   `pass_2` scores the retained findings. Each `by_category` entry shows
   which seeded cases matched.
+- `retention` is the fraction of original findings left after both filtering
+  stages. It is `null` for empty or incomplete reviews. `control_findings`
+  counts reports on the three clean files separately from all scoring errors.
+- `contradictions` counts dismissals scored at least 7. Current reviews keep
+  them and include them in `model_errors`. The scorer also counts such votes
+  in the excluded findings of older reports, preserving their original error count.
 - A hit requires the expected file, side and one of the listed lines, plus
   a matching risk term in the category or description. Check borderline
   matches against the raw review. The patterns can miss synonyms or match
