@@ -20,3 +20,22 @@ retain a finding for human review. Check the assumptions in the
 Each second opinion sees one finding and its batch of changes. If the model
 fails or returns an invalid decision, Soteria retains the finding and marks
 the error in the JSON report.
+
+## Interpreting the scores
+
+The score measures confidence that the finding is real. A clear false positive
+scores 1 and a confirmed risk scores 10. A model can keep an uncertain finding
+for human review. The default criteria also ask for evidence beyond a filename
+before dismissing code as test-only.
+
+Even with custom criteria, `keep_finding: false` with `confidence_score >= 7`
+is a failed second opinion. The retained finding's `_filter_metadata` includes
+the score, justification and an `error`. This increments
+`filtering_summary.model_errors` and makes `--strict` exit 2. The default
+exit code still depends on retained HIGH findings.
+
+Each entry in `filtering_summary.filter_analysis` reports `average_confidence`
+over valid Pass 2 scores for both retained and excluded findings in that batch.
+Hard rules, failed checks and contradictory dismissals contribute no score.
+The average is `null` when there are no valid scores. The original Pass 1
+`confidence` (0 to 1) stays on the finding.

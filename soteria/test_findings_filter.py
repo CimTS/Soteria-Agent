@@ -55,8 +55,30 @@ def test_custom_criteria_replace_defaults_and_evidence_stays_in_user_message():
 
     system, user = client.complete.call_args.args
     assert policy in system and "Exclude test-only" not in system
+    assert "confidence the finding is real" in system
+    assert "7 or higher" in system
     assert context["diff"] not in system
     assert json.loads(user) == {"finding": finding, "context": context}
+
+
+@pytest.mark.parametrize("score", [7, 7.5, 8, 10])
+def test_contradictory_exclusions_are_incomplete_and_do_not_skew_average(score):
+    client = Mock(spec=GlimmerClient)
+    conflict = {**DISMISS, "confidence_score": score}
+    marginal = {**DISMISS, "confidence_score": 6.5}
+    client.complete.side_effect = [conflict, marginal, RETAIN]
+    findings = [{**FINDING, "line": n} for n in (2, 4, 6)]
+    _, report, stats = FindingsFilter(client).filter_findings(findings)
+
+    assert [item["line"] for item in report["filtered_findings"]] == [2, 6]
+    metadata = report["filtered_findings"][0]["_filter_metadata"]
+    assert "contradict" in metadata["error"].lower()
+    assert metadata["confidence_score"] == score
+    assert metadata["justification"] == conflict["justification"]
+    assert [item["index"] for item in report["excluded_findings"]] == [1]
+    assert stats.model_excluded == stats.model_errors == 1
+    assert stats.confidence_scores == [6.5, 9]
+    assert report["analysis_summary"]["average_confidence"] == 7.75
 
 
 @pytest.mark.parametrize(
