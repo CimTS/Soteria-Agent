@@ -134,13 +134,15 @@ class HardExclusionRules:
         return None
 
 
-_HIGH_CONFIDENCE = 7
+HIGH_CONFIDENCE = 7
 
 _DEFAULT_CRITERIA = """Keep concrete, actionable risks to users, secrets or access controls.
 Verify the cited code and whether untrusted input can actually reach it.
 Require evidence beyond the filename to conclude behavior is test-only.
 Exclude test-only behavior, generic hardening suggestions, outdated dependencies,
-denial of service, stored secrets handled separately, and theoretical concerns.
+denial of service and theoretical concerns. Distinguish protected storage from
+new hardcoded credentials. For races, identify the unsafe interleaving and impact.
+Check whether framework escaping is bypassed before retaining a rendering risk.
 Distinguish client-side checks from server-side enforcement and harmless logging
 from actual disclosure of credentials or personal data. Keep uncertain findings
 for human review when context is incomplete."""
@@ -175,7 +177,7 @@ Return only a JSON object with keep_finding (boolean), confidence_score
 (number from 1 to 10 indicating confidence the finding is real) and
 justification (a brief explanation of the decision).
 Use 1 for a clear false positive and 10 for a confirmed risk. A score of
-{_HIGH_CONFIDENCE} or higher requires keep_finding=true."""
+{HIGH_CONFIDENCE} or higher requires keep_finding=true."""
 
     def filter_findings(
         self,
@@ -226,9 +228,10 @@ Use 1 for a clear false positive and 10 for a confirmed risk. A score of
 
             score = decision["confidence_score"]
             metadata = {"confidence_score": score, "justification": decision["justification"]}
-            if not decision["keep_finding"] and score >= _HIGH_CONFIDENCE:
+            if not decision["keep_finding"] and score >= HIGH_CONFIDENCE:
                 logger.warning("Contradictory exclusion for finding %d, retaining it", index)
                 stats.model_errors += 1
+                metadata["keep_finding"] = False
                 metadata["error"] = "keep_finding=false contradicts high confidence_score"
                 kept.append({**finding, "_filter_metadata": metadata})
                 continue

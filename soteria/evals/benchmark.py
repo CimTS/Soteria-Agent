@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 from ..changes import Change, local_changes
+from ..findings_filter import HIGH_CONFIDENCE
 from ..github_action_audit import review_changes
 from .run_eval import save_report
 from .upstream import CASES, CONTROLS, FIXTURE
@@ -58,6 +59,7 @@ def score(findings: list[dict]) -> dict:
     return {
         "true_positives": len(hits),
         "false_positives": len(extras),
+        "control_findings": sum(item["file"] in CONTROLS for item in extras),
         "false_negatives": len(CASES) - len(hits),
         "precision": len(hits) / len(findings) if findings else None,
         "recall": len(hits) / len(CASES),
@@ -79,6 +81,11 @@ def run_benchmark(changes: list[Change]) -> dict:
     start = time.monotonic()
     review = review_changes(changes, {})
     elapsed = time.monotonic() - start
+    return {**measure(review, len(changes)), "runtime_seconds": elapsed}
+
+
+def measure(review: dict, expected_files: int) -> dict:
+    """Apply the same scoring rules to current and pre-guard review reports."""
     analysis = review["analysis_summary"]
     filtering = review["filtering_summary"]
     kept = review["findings"]
@@ -87,17 +94,25 @@ def run_benchmark(changes: list[Change]) -> dict:
         not analysis["review_completed"]
         or analysis["files_skipped"]
         or analysis["files_excluded"]
-        or analysis["files_reviewed"] != len(changes)
+        or analysis["files_reviewed"] != expected_files
         or analysis["batches"] != 1
         or len(original) != filtering["total_original_findings"]
     ):
         raise ValueError("Incomplete benchmark coverage")
 
     complete = filtering["model_errors"] == 0
+    # Older versions silently excluded contradictory decisions. Current ones
+    # retain them and preserve the model's original vote in the metadata.
+    contradictions = sum(
+        entry.get("confidence_score", 0) >= HIGH_CONFIDENCE
+        for entry in filtering["excluded_findings_details"]
+    ) + sum(f["_filter_metadata"].get("keep_finding") is False for f in kept)
     return {
         "model": review["model"],
         "success": complete,
-        "runtime_seconds": elapsed,
+        "model_errors": filtering["model_errors"],
+        "contradictions": contradictions,
+        "retention": len(kept) / len(original) if complete and original else None,
         "filter_seconds": filtering["filter_analysis"][0]["runtime_seconds"],
         "pass_1": score(original),
         "pass_2": score(kept) if complete else None,
