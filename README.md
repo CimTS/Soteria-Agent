@@ -23,6 +23,33 @@ From the Soteria checkout, `python3 -m soteria --diff change.patch` reads a
 saved UTF-8 Git patch. Use a successful Git command and check the reviewer
 exit code before acting on the report.
 
+### Optional local repository context
+
+For a trusted local checkout, add `--repo DIR` to `--diff` to include related
+source from its committed HEAD. For example, from the target repository root
+with a saved patch and a trusted reviewer path, run
+
+```bash
+python3 -I "$SOTERIA_DIR" --strict --diff change.patch --repo .
+```
+
+Without this option Soteria reviews only the supplied diff. The option is
+unavailable in PR mode. The model gets no tools. Git selects regular source
+blobs with a clean index and worktree. The reviewer skips changed files,
+symlinks, submodules, binary data, hidden paths, excluded directories and
+sensitive names such as credential and key files. It also screens for
+credential literals. This heuristic cannot recognize every embedded secret.
+Check what you authorize the endpoint to see, including the original patch.
+
+The reviewer looks for matching calls, definitions and imports in up to 64
+candidate source files of at most 32 KiB each, with a 2 MiB tree listing cap.
+It sends untrusted excerpts of up to 2 KiB each and 6 KiB of JSON per batch,
+subject to the remaining prompt budget. Only diff lines can receive findings.
+`analysis_summary.context_files` lists the paths sent. `context_truncated` is
+true if Git failed, a limit cut the search or excerpts short, or a second
+opinion had to omit context. An empty list means no context reached the
+model. Context limits do not change strict review status or file coverage.
+
 ### Connect to Glimmer
 
 Configure your loopback endpoint and model ID in `~/.config/soteria/config.json`

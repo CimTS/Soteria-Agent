@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from .glimmer import GlimmerClient, GlimmerError
+from .glimmer import MAX_PROMPT_BYTES, GlimmerClient, GlimmerError
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +24,7 @@ class FilterStats:
     exclusion_breakdown: dict[str, int] = field(default_factory=dict)
     confidence_scores: list[float] = field(default_factory=list)
     runtime_seconds: float = 0.0
+    context_truncated: bool = False
 
 
 class HardExclusionRules:
@@ -215,6 +216,19 @@ Use 1 for a clear false positive and 10 for a confirmed risk. A score of
                 ensure_ascii=False,
                 separators=(",", ":"),
             )
+            if (
+                pr_context
+                and "untrusted_repository_context" in pr_context
+                and len(self.system.encode()) + len(evidence.encode()) > MAX_PROMPT_BYTES
+            ):
+                stats.context_truncated = True
+                evidence = json.dumps(
+                    {"finding": finding, "context": {
+                        k: v for k, v in pr_context.items() if k != "untrusted_repository_context"
+                    }},
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
             try:
                 decision = self.client.complete(self.system, evidence)
                 _validate_decision(decision)

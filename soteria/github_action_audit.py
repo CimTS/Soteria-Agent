@@ -8,8 +8,9 @@ import sys
 from pathlib import Path
 
 from .changes import Change, GitHubActionClient, is_excluded, local_changes
+from .context import LABEL, excerpts, load_sources
 from .findings_filter import FindingsFilter
-from .glimmer import GlimmerClient, GlimmerError
+from .glimmer import MAX_PROMPT_BYTES, GlimmerClient, GlimmerError
 from .prompts import AUDIT_SYSTEM, get_security_audit_prompt
 
 MAX_DIFF_BYTES = 16 * 1024 * 1024
@@ -82,7 +83,9 @@ def _findings(result: dict, batch: list[Change]) -> list[dict]:
     return findings
 
 
-def review_changes(changes: list[Change], context: dict) -> dict:
+def review_changes(
+    changes: list[Change], context: dict, *, repo: Path | None = None
+) -> dict:
     """Use the same local model for review and the evidence-based second pass."""
     client = GlimmerClient()
     system = AUDIT_SYSTEM
@@ -95,14 +98,26 @@ def review_changes(changes: list[Change], context: dict) -> dict:
     if not selected:
         raise ValueError("No text changes remain after exclusions")
 
+    sources, truncated = load_sources(repo, changes) if repo is not None else ({}, False)
+    context_files = set()
     kept, excluded, reports = [], [], []
     for batch in _batches(selected):
         files = [{"filename": c.filename, "status": c.status} for c in batch]
         diff = "".join(c.render() for c in batch)
         prompt = get_security_audit_prompt({**context, "files": files}, diff)
+        evidence = {"diff": diff}
+        if sources:
+            budget = MAX_PROMPT_BYTES - len(system.encode()) - len(prompt.encode())
+            snippets, limited = excerpts(sources, batch, budget)
+            truncated |= limited
+            if snippets:
+                prompt += LABEL + json.dumps(snippets, ensure_ascii=False)
+                evidence["untrusted_repository_context"] = snippets
+                context_files.update(snippets)
         result = client.complete(system, prompt)
         findings = _findings(result, batch)
-        _, report, _ = filtering.filter_findings(findings, {"diff": diff})
+        _, report, stats = filtering.filter_findings(findings, evidence)
+        truncated |= stats.context_truncated
         kept.extend(report["filtered_findings"])
         excluded.extend(report["excluded_findings"])
         reports.append(report["analysis_summary"])
@@ -120,6 +135,10 @@ def review_changes(changes: list[Change], context: dict) -> dict:
             "files_skipped": len(skipped),
             "skipped_files": skipped,
             "batches": len(reports),
+            **(
+                {"context_files": sorted(context_files), "context_truncated": truncated}
+                if repo is not None else {}
+            ),
             **{
                 f"{level.lower()}_severity": sum(f["severity"] == level for f in kept)
                 for level in ("HIGH", "MEDIUM", "LOW")
@@ -143,6 +162,9 @@ def review_pr(repo_name: str, pr_number: int) -> dict:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--repo", type=Path, metavar="DIR", help="Include related committed source in local reviews"
+    )
     parser.add_argument("--diff", metavar="FILE", help="Read a git diff from FILE or - for stdin")
     parser.add_argument(
         "--strict",
@@ -159,8 +181,10 @@ def main(argv=None) -> int:
                     raw = source.read(MAX_DIFF_BYTES + 1)
             if len(raw) > MAX_DIFF_BYTES:
                 raise ValueError("Local diff exceeds the 16 MiB input limit")
-            output = review_changes(local_changes(raw.decode("utf-8")), {})
+            output = review_changes(local_changes(raw.decode("utf-8")), {}, repo=args.repo)
         else:
+            if args.repo is not None:
+                raise ValueError("--repo requires --diff")
             repo = os.getenv("GITHUB_REPOSITORY")
             number = os.getenv("PR_NUMBER")
             if not repo or not number or not number.isdecimal():
