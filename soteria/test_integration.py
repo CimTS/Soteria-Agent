@@ -8,7 +8,9 @@ from unittest.mock import patch
 import pytest
 
 from soteria.github_action_audit import main
-from soteria.glimmer import DEFAULT_MODEL
+
+TEST_BASE_URL = "http://127.0.0.1:8080/v1"
+TEST_MODEL = "test-model"
 
 PATCH = """diff --git a/app.py b/app.py
 --- a/app.py
@@ -33,26 +35,28 @@ KEEP = {"keep_finding": True, "confidence_score": 9, "justification": "Confirmed
 def response(result):
     return json.dumps(
         {
-            "model": DEFAULT_MODEL,
+            "model": TEST_MODEL,
             "choices": [{"message": {"content": json.dumps(result)}, "finish_reason": "stop"}],
         }
     ).encode()
 
 
 @pytest.fixture
-def local(monkeypatch):
+def local(monkeypatch, tmp_path):
     for name in (
         "GITHUB_TOKEN",
         "GITHUB_REPOSITORY",
         "PR_NUMBER",
-        "SOTERIA_MODEL",
-        "SOTERIA_BASE_URL",
+        "SOTERIA_CONFIG",
         "EXCLUDE_DIRECTORIES",
         "SOTERIA_TIMEOUT_MINUTES",
         "CUSTOM_SECURITY_SCAN_INSTRUCTIONS",
         "FALSE_POSITIVE_FILTERING_INSTRUCTIONS",
     ):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("SOTERIA_BASE_URL", TEST_BASE_URL)
+    monkeypatch.setenv("SOTERIA_MODEL", TEST_MODEL)
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(PATCH.encode())))
     with (
         patch("soteria.glimmer.http.client.HTTPConnection") as http,
@@ -79,7 +83,7 @@ def test_local_stdin_both_passes_no_github(local, capsys, tmp_path, monkeypatch)
     assert report["analysis_summary"]["high_severity"] == 1
     assert report["filtering_summary"]["model_errors"] == 0
     scan, check = [json.loads(c.args[2]) for c in local.request.call_args_list]
-    assert scan["model"] == check["model"] == DEFAULT_MODEL
+    assert scan["model"] == check["model"] == TEST_MODEL
     assert "\n\nAdditional review policy\n\nCheck app policy" in scan["messages"][0]["content"]
     assert "Keep app findings" in check["messages"][0]["content"]
     for call in (scan, check):

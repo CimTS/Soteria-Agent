@@ -3,10 +3,12 @@
 import http.client
 import json
 import os
+from pathlib import Path
 from urllib.parse import urlsplit
 
-DEFAULT_BASE_URL = "http://127.0.0.1:11450/v1"
-DEFAULT_MODEL = "Muse-Glimmer-1.5-30B"
+MAX_CONFIG_BYTES = 8192
+CONFIG_KEYS = frozenset({"base_url", "model", "timeout_minutes"})
+DEFAULT_CONFIG_PATH = Path(".config") / "soteria" / "config.json"
 # Conservative UTF-8 allowance for the actual chat content, including any
 # embedded JSON, with room for generation and the server's chat template.
 MAX_PROMPT_BYTES = 54 * 1024
@@ -34,9 +36,36 @@ def _parse_json(text):
     return json.loads(text, object_pairs_hook=_unique_fields, parse_constant=_invalid_number)
 
 
+def _load_config() -> dict:
+    # Never read config from the current working directory; reviewed repos are untrusted.
+    explicit = os.getenv("SOTERIA_CONFIG")
+    path = Path(explicit) if explicit else Path.home() / DEFAULT_CONFIG_PATH
+    if not explicit and not path.exists() and not path.is_symlink():
+        return {}
+    try:
+        with path.open("rb") as fh:
+            raw = fh.read(MAX_CONFIG_BYTES + 1)
+    except OSError as exc:
+        raise ValueError("Local Soteria config file could not be read (SOTERIA_CONFIG)") from exc
+    if len(raw) > MAX_CONFIG_BYTES:
+        raise ValueError("Soteria config file exceeds 8192 bytes")
+    try:
+        data = _parse_json(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise ValueError("Soteria config file must be valid UTF-8 JSON") from exc
+    if not isinstance(data, dict) or not set(data) <= CONFIG_KEYS:
+        raise ValueError("Soteria config file contains invalid or unknown fields")
+    return data
+
+
 class GlimmerClient:
     def __init__(self):
-        endpoint = urlsplit(os.getenv("SOTERIA_BASE_URL") or DEFAULT_BASE_URL)
+        config = _load_config()
+        env_url = os.getenv("SOTERIA_BASE_URL")
+        raw_url = env_url if env_url else config.get("base_url")
+        if not isinstance(raw_url, str) or not raw_url.strip():
+            raise ValueError("Set SOTERIA_BASE_URL or base_url in the local Soteria config file")
+        endpoint = urlsplit(raw_url.strip())
         if (
             endpoint.scheme != "http"
             or endpoint.hostname not in ("127.0.0.1", "::1", "localhost")
@@ -51,13 +80,23 @@ class GlimmerClient:
             )
         self.host = "::1" if endpoint.hostname == "::1" else "127.0.0.1"
         self.port = endpoint.port
-        self.model = (os.getenv("SOTERIA_MODEL") or DEFAULT_MODEL).strip()
-        if not self.model:
-            raise ValueError("SOTERIA_MODEL must name a local model")
-        timeout = os.getenv("SOTERIA_TIMEOUT_MINUTES") or "20"
-        if not timeout.isdecimal() or not 1 <= int(timeout) <= 1440:
-            raise ValueError("SOTERIA_TIMEOUT_MINUTES must be an integer from 1 to 1440")
-        self.timeout_seconds = int(timeout) * 60
+        env_model = os.getenv("SOTERIA_MODEL")
+        raw_model = env_model if env_model else config.get("model")
+        if not isinstance(raw_model, str) or not raw_model.strip():
+            raise ValueError("Set SOTERIA_MODEL or model in the local Soteria config file")
+        self.model = raw_model.strip()
+        env_timeout = os.getenv("SOTERIA_TIMEOUT_MINUTES")
+        if env_timeout:
+            if not env_timeout.isdecimal() or not 1 <= int(env_timeout) <= 1440:
+                raise ValueError("SOTERIA_TIMEOUT_MINUTES must be an integer from 1 to 1440")
+            self.timeout_seconds = int(env_timeout) * 60
+        elif "timeout_minutes" in config:
+            minutes = config["timeout_minutes"]
+            if type(minutes) is not int or not 1 <= minutes <= 1440:
+                raise ValueError("timeout_minutes must be an integer from 1 to 1440")
+            self.timeout_seconds = minutes * 60
+        else:
+            self.timeout_seconds = 20 * 60
 
     def complete(self, system: str, user: str) -> dict:
         if len(system.encode()) + len(user.encode()) > MAX_PROMPT_BYTES:
