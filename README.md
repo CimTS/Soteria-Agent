@@ -9,6 +9,9 @@ beyond the Soteria source.
 
 ## Review a local change
 
+The [review skill](SKILL.md) gives local tools a checked Git workflow and
+explains how to interpret strict review reports.
+
 Clone Soteria once and point your agent at the checkout. Run the second
 command in the repository you want reviewed.
 
